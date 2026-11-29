@@ -339,9 +339,11 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     if (usados.has(t.id)) continue;
     const md = t.source?.metadata || {};
     const oid = String(md.order_id || md.orderId || ""), sid = String(md.store_id || md.storeId || "");
-    if (!UU.test(oid) || !UU.test(sid) || yaEst.has(oid)) continue;
+    if (!UU.test(oid) || !UU.test(sid)) continue;
+    // Ya recuperada antes (sin webhook todavía): se rehace para corregirla; si el webhook ya la trajo, no se toca.
+    if (yaEst.has(oid)) continue;
     const prev = await db.collection("users").doc(uid).collection("impultienda_orders").doc(oid).get().catch(() => null);
-    if (prev?.exists && prev.data()?.ev_approved) continue;
+    if (prev?.exists && prev.data()?.ev_approved && !(prev.data().recuperada_stripe && !prev.data().items)) continue;
     const ch = t.source || {}; const fee = aUsd(t.fee / 100, t.currency, fx);
     const orden = {
       order_id: oid, orden: Number(md.order_number) || null, store_id: sid, store_nombre: nombres[sid] || md.store_name || null,
@@ -833,8 +835,12 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   const ordenes = todas.filter(o => !o.ignorada && (!o.importado || !delWebhook.has(String(o.orden))));
   const fx = await fxPorUsd();
   const delRango = ordenes.filter(o => o.ev_approved && Date.parse(o.ev_approved) >= desdeMs && Date.parse(o.ev_approved) < hastaMs);
-  const [stripe, movs] = await Promise.all([stripeComisiones(db, uid, cfg, delRango, desdeMs, hastaMs), stripeMovimientos(db, uid, cfg)]);
+  // Las recuperadas de Stripe (sin webhook todavía) se rehacen en cada actualización con la regla vigente.
+  const reh = new Set(delRango.filter(o => o.recuperada_stripe && !o.items));
+  const [stripe, movs] = await Promise.all([stripeComisiones(db, uid, cfg, delRango.filter(o => !reh.has(o)), desdeMs, hastaMs), stripeMovimientos(db, uid, cfg)]);
   const mp = await mpComisiones(db, uid, delRango, desdeMs, hastaMs);
+  if (reh.size && Array.isArray(stripe.recuperadas)) { const nue = new Set(stripe.recuperadas.map(o => o.order_id));
+    for (const a of [ordenes, delRango]) for (let k = a.length - 1; k >= 0; k--) if (reh.has(a[k]) && nue.has(a[k].order_id)) a.splice(k, 1); }
   for (const o of [...(stripe.recuperadas || []), ...(mp.recuperadas || [])]) { ordenes.push(o); delRango.push(o); }
   if (movs.error) stripe.errorMovimientos = movs.error;
   if (movs.d && stripe) stripe.disputas = Object.entries(movs.d).map(([bt, x]) => ({ estado: x.st, motivo: x.motivo || null, venta: (ordenes.find(o => o.stripe?.bt === bt) || {}).orden ?? null, movimientos: Object.values(movs.m[bt] || {}) }));
