@@ -347,7 +347,10 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
       order_id: oid, orden: Number(md.order_number) || null, store_id: sid, store_nombre: nombres[sid] || md.store_name || null,
       estado: "approved", total: (ch.amount || t.amount) / 100, moneda: String(ch.currency || t.currency).toUpperCase(),
       buyer_total: (ch.amount || t.amount) / 100, buyer_moneda: String(ch.currency || t.currency).toUpperCase(),
-      pasarela: "stripe", post_compra: false, recuperada_stripe: true,
+      pasarela: "stripe", recuperada_stripe: true, md_keys: Object.keys(md).slice(0, 20),
+      // Upsell post-compra: lo marca la metadata o es el mismo mail que compró en esa tienda hace < 1 h.
+      post_compra: /^(1|true)$/i.test(String(md.is_post_purchase ?? md.post_purchase ?? "")) || !!(md.parent_order_id || md.parent_order) || /upsell|post/i.test(String(md.type || md.kind || "")) ||
+        (() => { const m = String(ch.billing_details?.email || ch.receipt_email || "").toLowerCase(); return !!m && [...ordenes, ...recuperadas].some(x => x.store_id === sid && !x.post_compra && x.email === m && Math.abs(Date.parse(x.ev_approved || "") - t.created * 1000) < 3600000); })(),
       email: String(ch.billing_details?.email || ch.receipt_email || "").toLowerCase() || null,
       ev_approved: new Date(t.created * 1000).toISOString(), actualizado: new Date().toISOString(),
       ...(fee != null ? { stripe: { bt: t.id, fee, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx), at: new Date().toISOString() } } : {}),
