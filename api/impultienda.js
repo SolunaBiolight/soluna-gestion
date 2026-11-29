@@ -128,8 +128,9 @@ async function webhook(req, res, db) {
   if (!d.order_id || !p.event) return res.status(200).json({ ok: false, reason: "sin_orden" });
   // Dedupe por id de entrega (los reintentos reenvían el mismo payload.id).
   const delRef = db.collection("impultienda_deliveries").doc(String(p.id || `${d.order_id}_${p.event}`).slice(0, 200));
-  const nueva = await db.runTransaction(async tx => { const s = await tx.get(delRef); if (s.exists) return false; tx.set(delRef, { uid, at: new Date() }); return true; });
-  if (!nueva) return res.status(200).json({ ok: true, duplicado: true });
+  // Solo se marca como recibida DESPUÉS de guardar la orden (abajo): si esta ejecución se corta o tarda,
+  // el reintento de Impultienda la vuelve a procesar en vez de descartarla como duplicada. Guardar es idempotente.
+  if ((await delRef.get()).exists) return res.status(200).json({ ok: true, duplicado: true });
   const ev = String(p.event).replace(/^order\./, "");
   const cuando = p.created_at || new Date().toISOString();
   const orden = {
@@ -149,6 +150,7 @@ async function webhook(req, res, db) {
     [`ev_${ev}`]: cuando,
   };
   await db.collection("users").doc(uid).collection("impultienda_orders").doc(String(d.order_id)).set(orden, { merge: true });
+  await delRef.set({ uid, at: new Date() }).catch(() => {});
   // Venta nueva: se borran los reportes en caché para que el Dashboard la muestre al instante.
   try { const cs = await db.collection("users").doc(uid).collection("impultienda_cfg").get(); const bd = db.batch(); let k = 0;
     for (const x of cs.docs) if (x.id.startsWith("cache_")) { bd.delete(x.ref); k++; } if (k) await bd.commit(); } catch (_) {}
@@ -327,9 +329,35 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { stripe: o.stripe }, { merge: true });
     escrituras++; cruzadas++;
   }
+  // Ventas cuyo webhook nunca llegó: el cobro de Stripe de Impultienda trae metadata {store_id, order_id}
+  // (mismo order_id que el webhook → si el aviso llega después, cae en el mismo doc). Se crean acá.
+  const UU = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const yaEst = new Set(ordenes.map(o => String(o.order_id)));
+  const nombres = {}; for (const o of ordenes) if (o.store_id && o.store_nombre) nombres[o.store_id] = o.store_nombre;
+  const recuperadas = [];
+  for (const t of txs) {
+    if (usados.has(t.id)) continue;
+    const md = t.source?.metadata || {};
+    const oid = String(md.order_id || md.orderId || ""), sid = String(md.store_id || md.storeId || "");
+    if (!UU.test(oid) || !UU.test(sid) || yaEst.has(oid)) continue;
+    const prev = await db.collection("users").doc(uid).collection("impultienda_orders").doc(oid).get().catch(() => null);
+    if (prev?.exists && prev.data()?.ev_approved) continue;
+    const ch = t.source || {}; const fee = aUsd(t.fee / 100, t.currency, fx);
+    const orden = {
+      order_id: oid, orden: Number(md.order_number) || null, store_id: sid, store_nombre: nombres[sid] || md.store_name || null,
+      estado: "approved", total: (ch.amount || t.amount) / 100, moneda: String(ch.currency || t.currency).toUpperCase(),
+      buyer_total: (ch.amount || t.amount) / 100, buyer_moneda: String(ch.currency || t.currency).toUpperCase(),
+      pasarela: "stripe", post_compra: false, recuperada_stripe: true,
+      email: String(ch.billing_details?.email || ch.receipt_email || "").toLowerCase() || null,
+      ev_approved: new Date(t.created * 1000).toISOString(), actualizado: new Date().toISOString(),
+      ...(fee != null ? { stripe: { bt: t.id, fee, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx), at: new Date().toISOString() } } : {}),
+    };
+    usados.add(t.id); yaEst.add(oid); recuperadas.push(orden);
+    batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(oid), orden, { merge: true }); escrituras++;
+  }
   if (escrituras) await batch.commit().catch(() => {});
-  const sueltos = txs.filter(t => !usados.has(t.id)).slice(0, 30).map(t => ({ creado: new Date(t.created * 1000).toISOString(), tipo: t.type, monto: t.amount / 100, moneda: t.currency, cobro: (t.source?.amount || 0) / 100, monedaCobro: t.source?.currency || null, conMail: !!(t.source?.billing_details?.email || t.source?.receipt_email) }));
-  return { conectado: true, cruzadas, transacciones: txs.length, sueltos };
+  const sueltos = txs.filter(t => !usados.has(t.id)).slice(0, 30).map(t => ({ creado: new Date(t.created * 1000).toISOString(), tipo: t.type, monto: t.amount / 100, moneda: t.currency, cobro: (t.source?.amount || 0) / 100, monedaCobro: t.source?.currency || null, conMail: !!(t.source?.billing_details?.email || t.source?.receipt_email), md: Object.keys(t.source?.metadata || {}).slice(0, 10) }));
+  return { conectado: true, cruzadas, transacciones: txs.length, sueltos, recuperadas };
 }
 
 // ── Stripe: reembolsos y disputas hechos fuera de Growith ──
@@ -804,7 +832,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   const delRango = ordenes.filter(o => o.ev_approved && Date.parse(o.ev_approved) >= desdeMs && Date.parse(o.ev_approved) < hastaMs);
   const [stripe, movs] = await Promise.all([stripeComisiones(db, uid, cfg, delRango, desdeMs, hastaMs), stripeMovimientos(db, uid, cfg)]);
   const mp = await mpComisiones(db, uid, delRango, desdeMs, hastaMs);
-  for (const o of mp.recuperadas || []) { ordenes.push(o); delRango.push(o); }
+  for (const o of [...(stripe.recuperadas || []), ...(mp.recuperadas || [])]) { ordenes.push(o); delRango.push(o); }
   if (movs.error) stripe.errorMovimientos = movs.error;
   if (movs.d && stripe) stripe.disputas = Object.entries(movs.d).map(([bt, x]) => ({ estado: x.st, motivo: x.motivo || null, venta: (ordenes.find(o => o.stripe?.bt === bt) || {}).orden ?? null, movimientos: Object.values(movs.m[bt] || {}) }));
   // Con Stripe conectado, la comisión de las ventas que no se pudieron cruzar es el PROMEDIO REAL de las cruzadas
