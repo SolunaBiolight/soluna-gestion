@@ -967,6 +967,44 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
     v.campKey = ck; v.campInferida = true;
     if (de.ventas < 0.005 && de.n <= 0) delete ventasCamp.SIN_CAMPANA;
   }
+  // Mover una venta sin campaña a una campaña (mismo asiento que arriba).
+  const moverA = (v, ck, ad, como) => {
+    const de = ventasCamp.SIN_CAMPANA; if (!de) return;
+    const a = ventasCamp[ck] || (ventasCamp[ck] = { ventas: 0, n: 0, comisiones: 0, anuncios: {}, tiendas: {} });
+    const n = v.post_compra ? 0 : 1;
+    de.ventas -= v.total; de.n -= n; de.comisiones -= v.comision;
+    const ad0 = de.anuncios[v.ad]; if (ad0) { ad0.ventas -= v.total; ad0.n -= n; if (ad0.ventas < 0.005 && ad0.n <= 0) delete de.anuncios[v.ad]; }
+    a.ventas += v.total; a.n += n; a.comisiones += v.comision;
+    const av = a.anuncios[ad] || (a.anuncios[ad] = { anuncio: ad, ventas: 0, n: 0 }); av.ventas += v.total; av.n += n;
+    v.campKey = ck; v.campInferida = como;
+    if (de.ventas < 0.005 && de.n <= 0) delete ventasCamp.SIN_CAMPANA;
+  };
+  // 1) Upsell sin UTM: va a la campaña (y anuncio) de la venta principal del mismo mail en la misma tienda.
+  for (const v of ventasLista) {
+    if (v.campKey !== "SIN_CAMPANA" || !v.post_compra || !v.email) continue;
+    const madre = ventasLista.filter(x => x !== v && !x.post_compra && x.email === v.email && x.tid === v.tid && x.campKey !== "SIN_CAMPANA")
+      .sort((x, y) => Math.abs(Date.parse(x.at || "") - Date.parse(v.at || "")) - Math.abs(Date.parse(y.at || "") - Date.parse(v.at || "")))[0];
+    if (madre) moverA(v, madre.campKey, madre.ad || "sin anuncio (UTM perdida)", "upsell");
+  }
+  // 2) Píxel de Meta: si una campaña de la tienda tiene más compras según el píxel que ventas con UTM,
+  //    las ventas sin UTM de esa tienda se reparten entre esos huecos (el que más falta primero, monto más parecido).
+  const hueco = {};
+  for (const c of Object.values(campanas)) {
+    const md = c.id && meta.metaDice?.[c.id]; if (!md || !c.tienda || c.tienda === "SIN_ASIGNAR") continue;
+    const ya = ventasCamp[c.key]?.n || 0; const h = Math.round(md.compras) - ya;
+    if (h > 0) (hueco[c.tienda] || (hueco[c.tienda] = [])).push({ ck: c.key, h, prom: md.compras ? md.valor / md.compras : 0 });
+  }
+  for (const v of ventasLista.filter(x => x.campKey === "SIN_CAMPANA" && !x.post_compra).sort((a, b) => b.total - a.total)) {
+    const hs = (hueco[v.tid] || []).filter(x => x.h > 0); if (!hs.length) continue;
+    hs.sort((a, b) => b.h - a.h || Math.abs(a.prom - v.total) - Math.abs(b.prom - v.total));
+    const x = hs[0]; x.h--; moverA(v, x.ck, "sin anuncio (según píxel de Meta)", "pixel");
+  }
+  // 3) Upsells cuya venta principal recién se asignó por píxel.
+  for (const v of ventasLista) {
+    if (v.campKey !== "SIN_CAMPANA" || !v.post_compra || !v.email) continue;
+    const madre = ventasLista.find(x => x !== v && !x.post_compra && x.email === v.email && x.tid === v.tid && x.campKey !== "SIN_CAMPANA");
+    if (madre) moverA(v, madre.campKey, madre.ad || "sin anuncio (UTM perdida)", "upsell");
+  }
   for (const [ck, v] of Object.entries(ventasCamp)) {
     const c = campanas[ck] || (campanas[ck] = { key: ck, id: esIdMeta(ck) ? ck : null, nombre: ck === "SIN_CAMPANA" ? "Sin campaña (venta sin UTM que cruce)" : esIdMeta(ck) ? `${idxUtm?.c?.[ck] || `Campaña ${ck}`} (sin gasto leído: cuenta no elegida en Meta → Configuración)` : ck, tienda: null, gasto: 0 });
     c.ventas = v.ventas; c.n = v.n; c.comisiones = v.comisiones;
