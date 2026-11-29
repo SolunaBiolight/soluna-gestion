@@ -335,7 +335,8 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
   const yaEst = new Set(ordenes.map(o => String(o.order_id)));
   const nombres = {}; for (const o of ordenes) if (o.store_id && o.store_nombre) nombres[o.store_id] = o.store_nombre;
   const recuperadas = [];
-  for (const t of txs) {
+  // De la más vieja a la más nueva: así el upsell encuentra antes la venta principal del mismo mail.
+  for (const t of [...txs].sort((a, b) => a.created - b.created)) {
     if (usados.has(t.id)) continue;
     const md = t.source?.metadata || {};
     const oid = String(md.order_id || md.orderId || ""), sid = String(md.store_id || md.storeId || "");
