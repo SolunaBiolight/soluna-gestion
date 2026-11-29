@@ -776,9 +776,23 @@ export async function utmAtribucion(db, uid, desde, hasta, tz, idx, opts = {}) {
   }
   // Ventas sin UTM (webhook perdido o checkout que no la pasó): el upsell va con la venta del mismo mail;
   // si la tienda tuvo UNA sola campaña con ventas en la ventana (o una sola campaña suya según opts.campTienda), va a esa.
-  const campsDe = {};
+  const campsDe = {}, histDe = {};
+  const histOrd = (await db.collection("users").doc(uid).collection("impultienda_orders").where("actualizado", ">=", new Date(desdeMs - 7 * 86400000).toISOString()).get().catch(() => ({ docs: [] }))).docs.map(d => d.data()).filter(o => o.utm && o.ev_approved);
   for (const [c, m] of Object.entries(out.ct)) for (const sid of Object.keys(m)) (campsDe[sid] || (campsDe[sid] = new Set())).add(c);
   for (const [c, sid] of Object.entries(opts.campTienda || {})) if (sid) (campsDe[sid] || (campsDe[sid] = new Set())).add(c);
+  // Si la tienda no tuvo ventas con UTM en la ventana, se usa la campaña con la que vendió en los días anteriores
+  // (órdenes leídas desde 2 días antes; ampliado abajo a 7).
+  for (const o of histOrd) {
+    if (!o.store_id || campsDe[o.store_id]?.size) continue;
+    const x = o.post_compra ? null : atribuirUtm(o.utm, idx); if (!x?.c) continue;
+    (histDe[o.store_id] || (histDe[o.store_id] = {}))[x.c] = Math.max(histDe[o.store_id]?.[x.c] || 0, Date.parse(o.ev_approved || "") || 0);
+  }
+  for (const [sid, m] of Object.entries(histDe)) if (!campsDe[sid]?.size) {
+    // La campaña más reciente con venta de esa tienda (si en las últimas 48 h vendieron varias, la última).
+    const top = Object.entries(m).sort((a, b) => b[1] - a[1]);
+    const recientes = top.filter(([, t]) => t >= top[0][1] - 48 * 3600000);
+    if (recientes.length === 1 || top.length) campsDe[sid] = new Set([top[0][0]]);
+  }
   out.inferidas = 0;
   const sin = (out._sin || []).sort((a, b) => a.n - b.n === 0 ? 0 : b.n - a.n); // primero las ventas, después los upsells
   for (const { o, n, usd } of sin) {
