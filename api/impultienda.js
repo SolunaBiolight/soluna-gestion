@@ -769,10 +769,28 @@ export async function utmAtribucion(db, uid, desde, hasta, tz, idx, opts = {}) {
     const x = o.post_compra ? (atr[o.orden_original] || atribuirUtm(o.utm, idx)) : atr[o.order_id];
     out.total.n += n; out.total.rev += usd;
     if (!o.post_compra) { if (o.importado) out.importadas++; else if (!o.utm) out.sinUtm++; }
-    if (!x) { out.sinAtribuir.n += n; out.sinAtribuir.rev += usd; continue; }
+    if (!x) { out.sinAtribuir.n += n; out.sinAtribuir.rev += usd; (out._sin || (out._sin = [])).push({ o, n, usd }); continue; }
+    if (o.email) (out._mail || (out._mail = {}))[o.store_id + "|" + o.email] = x;
     if (x.c && o.store_id) { const m = out.ct[x.c] || (out.ct[x.c] = {}); m[o.store_id] = (m[o.store_id] || 0) + 1; }
     for (const nivel of ["c", "s", "a"]) if (x[nivel]) { const m = out[nivel][x[nivel]] || (out[nivel][x[nivel]] = { n: 0, rev: 0 }); m.n += n; m.rev += usd; }
   }
+  // Ventas sin UTM (webhook perdido o checkout que no la pasó): el upsell va con la venta del mismo mail;
+  // si la tienda tuvo UNA sola campaña con ventas en la ventana (o una sola campaña suya según opts.campTienda), va a esa.
+  const campsDe = {};
+  for (const [c, m] of Object.entries(out.ct)) for (const sid of Object.keys(m)) (campsDe[sid] || (campsDe[sid] = new Set())).add(c);
+  for (const [c, sid] of Object.entries(opts.campTienda || {})) if (sid) (campsDe[sid] || (campsDe[sid] = new Set())).add(c);
+  out.inferidas = 0;
+  const sin = (out._sin || []).sort((a, b) => a.n - b.n === 0 ? 0 : b.n - a.n); // primero las ventas, después los upsells
+  for (const { o, n, usd } of sin) {
+    let x = o.email && out._mail?.[o.store_id + "|" + o.email];
+    if (!x) { const cs = campsDe[o.store_id]; if (cs && cs.size === 1) x = { c: [...cs][0] }; }
+    if (!x) continue;
+    if (o.email && !out._mail?.[o.store_id + "|" + o.email]) (out._mail || (out._mail = {}))[o.store_id + "|" + o.email] = x;
+    out.sinAtribuir.n -= n; out.sinAtribuir.rev -= usd; out.inferidas += n;
+    if (x.c && o.store_id) { const m = out.ct[x.c] || (out.ct[x.c] = {}); m[o.store_id] = (m[o.store_id] || 0) + 1; }
+    for (const nivel of ["c", "s", "a"]) if (x[nivel]) { const m = out[nivel][x[nivel]] || (out[nivel][x[nivel]] = { n: 0, rev: 0 }); m.n += n; m.rev += usd; m.inferidas = (m.inferidas || 0) + n; }
+  }
+  delete out._sin; delete out._mail;
   return out;
 }
 
