@@ -41562,6 +41562,8 @@ function CostosPanel({ T, uid }) {
   const [fijos, setFijos] = React.useState([]);
   const [varios, setVarios] = React.useState([]); // costos variables: % de la facturación
   const [metaSel, setMetaSel] = React.useState([]); // cuentas de Meta elegidas para el margen ([]=todas)
+  const metaSelGuardada = React.useRef(null); // lista ya guardada: las que se tilden DESPUÉS cuentan gasto solo desde ese día
+  const metaDesdeRef = React.useRef({});    // { adAccountId: "YYYY-MM-DD" } fecha de activación
   const [metaFees, setMetaFees] = React.useState({}); // fee % adicional por cuenta de Meta {accId: pct}
   const [legacyMetaFee, setLegacyMetaFee] = React.useState(""); // fee global viejo (migración)
   const [mlAccounts, setMlAccounts] = React.useState([]); // cuentas de ML conectadas
@@ -41599,7 +41601,8 @@ function CostosPanel({ T, uid }) {
         setCostos(d.margenesCogs && typeof d.margenesCogs==="object" && !Array.isArray(d.margenesCogs) ? d.margenesCogs : {});
         setFijos(Array.isArray(d.margenesCostosFijos) ? d.margenesCostosFijos : []);
         setVarios(Array.isArray(d.margenesCostosVar) ? d.margenesCostosVar : []);
-        setMetaSel(Array.isArray(d.margenesMetaAdAccounts) ? d.margenesMetaAdAccounts.map(String) : (d.margenesMetaAdAccount ? [String(d.margenesMetaAdAccount)] : []));
+        { const ls = Array.isArray(d.margenesMetaAdAccounts) ? d.margenesMetaAdAccounts.map(String) : (d.margenesMetaAdAccount ? [String(d.margenesMetaAdAccount)] : []); setMetaSel(ls); metaSelGuardada.current = ls; }
+        metaDesdeRef.current = (d.margenesMetaAdDesde && typeof d.margenesMetaAdDesde==="object") ? d.margenesMetaAdDesde : {};
         setMetaFees(d.margenesMetaAdFees && typeof d.margenesMetaAdFees==="object" && !Array.isArray(d.margenesMetaAdFees) ? d.margenesMetaAdFees : {});
         setLegacyMetaFee(d.margenesDolar?.feeAdSpend != null ? String(d.margenesDolar.feeAdSpend) : "");
         setMlAccounts((Array.isArray(d.stores)?d.stores:[]).filter(s=>s.type==="mercadolibre"||s.type==="meli").map(s=>({userId:String(s.userId||""),nombre:s.nickname||s.email||("ML #"+(s.userId||""))})).filter(s=>s.userId));
@@ -41671,7 +41674,17 @@ function CostosPanel({ T, uid }) {
         } else if (entry!=="" && entry!=null) costosClean[k]=entry;
       }
       setCostos(costosClean);
-      await setDoc(doc(db,"users",uid), { margenesEnvioProm: parseFloat(envio)||0, margenesEnvioCfg: { modoTienda: envioModo, mlFlex: mlFlex===""?"":(parseFloat(mlFlex)||0), fulfillment: parseFloat(fulfillment)||0 }, margenesCogs: costosClean, margenesMetaAdAccounts: (metaSel||[]).map(String), margenesMetaAdAccount: "", margenesMetaAdFees: feesClean }, { merge: true });
+      // Cuenta que se tilda AHORA (no estaba guardada): su gasto cuenta solo desde hoy,
+      // así no se mezcla lo que gastó antes en otro negocio. Las que ya estaban, histórico completo.
+      const prevSel = metaSelGuardada.current || [];
+      const hoyYmd = new Date().toLocaleDateString("en-CA",{timeZone:"America/Argentina/Buenos_Aires"});
+      const desdeMap = {};
+      for (const id of (metaSel||[]).map(String)) {
+        if (metaDesdeRef.current[id]) desdeMap[id] = metaDesdeRef.current[id];
+        else if (prevSel.length && !prevSel.includes(id)) desdeMap[id] = hoyYmd;
+      }
+      metaDesdeRef.current = desdeMap; metaSelGuardada.current = (metaSel||[]).map(String);
+      await setDoc(doc(db,"users",uid), { margenesMetaAdDesde: desdeMap, margenesEnvioProm: parseFloat(envio)||0, margenesEnvioCfg: { modoTienda: envioModo, mlFlex: mlFlex===""?"":(parseFloat(mlFlex)||0), fulfillment: parseFloat(fulfillment)||0 }, margenesCogs: costosClean, margenesMetaAdAccounts: (metaSel||[]).map(String), margenesMetaAdAccount: "", margenesMetaAdFees: feesClean }, { merge: true });
       toast("Costos guardados", "success");
     } catch (e) { toast("Error: "+e.message, "error"); }
     setSaving(false);
@@ -41872,7 +41885,7 @@ function CostosPanel({ T, uid }) {
       {metaAdAccts.length > 0 && (
         <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:"14px 16px"}}>
           <div style={{fontSize:13,fontWeight:700,color:T.text,marginBottom:4}}>Cuentas de Meta Ads para el margen</div>
-          <div style={{fontSize:11,color:T.textSm,marginBottom:12,lineHeight:1.5}}>Tildá las cuentas publicitarias de <strong style={{color:T.text}}>esta</strong> tienda. El Ad Spend del margen suma SOLO esas. Si no tildás ninguna, toma <strong style={{color:T.text}}>todas</strong>. El <strong style={{color:T.text}}>fee %</strong> de la derecha (recargo de tarjeta / agencia) se suma al Ad Spend de <strong style={{color:T.text}}>esa</strong> cuenta.</div>
+          <div style={{fontSize:11,color:T.textSm,marginBottom:12,lineHeight:1.5}}>Tildá las cuentas publicitarias de <strong style={{color:T.text}}>esta</strong> tienda. El Ad Spend del margen suma SOLO esas. Si no tildás ninguna, toma <strong style={{color:T.text}}>todas</strong>. Una cuenta que tildes de ahora en más suma gasto <strong style={{color:T.text}}>solo desde el día que la activás</strong>. El <strong style={{color:T.text}}>fee %</strong> de la derecha (recargo de tarjeta / agencia) se suma al Ad Spend de <strong style={{color:T.text}}>esa</strong> cuenta.</div>
           <div style={{display:"flex",flexDirection:"column",gap:2}}>
             <label style={{display:"flex",alignItems:"center",gap:8,padding:"7px 10px",borderRadius:8,cursor:"pointer",background:metaSel.length===0?T.accent+"14":"transparent",border:`1px solid ${metaSel.length===0?T.accent+"55":T.borderL}`}}>
               <input type="checkbox" checked={metaSel.length===0} onChange={()=>setMetaSel([])} style={{width:15,height:15}}/>
@@ -41882,7 +41895,7 @@ function CostosPanel({ T, uid }) {
               <div key={a.id||id} style={{display:"flex",alignItems:"center",gap:8,padding:"7px 10px",borderRadius:8,background:on?T.accent+"14":"transparent",border:`1px solid ${on?T.accent+"55":T.borderL}`}}>
                 <label style={{display:"flex",alignItems:"center",gap:8,flex:1,minWidth:0,cursor:"pointer"}}>
                   <input type="checkbox" checked={on} onChange={()=>setMetaSel(prev => prev.includes(id) ? prev.filter(x=>x!==id) : [...prev, id])} style={{width:15,height:15,flexShrink:0}}/>
-                  <span style={{fontSize:13,color:T.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{(a.name||a.id)} <span style={{color:T.textSm,fontSize:11}}>({a.currency||"—"})</span></span>
+                  <span style={{fontSize:13,color:T.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{(a.name||a.id)} <span style={{color:T.textSm,fontSize:11}}>({a.currency||"—"})</span>{on && metaDesdeRef.current[id] && <span style={{color:T.accent,fontSize:11}}> · gasto desde {metaDesdeRef.current[id].split("-").reverse().join("/")}</span>}{on && !metaDesdeRef.current[id] && (metaSelGuardada.current||[]).length>0 && !(metaSelGuardada.current||[]).includes(id) && <span style={{color:T.accent,fontSize:11}}> · gasto desde hoy</span>}</span>
                 </label>
                 <div style={{display:"flex",alignItems:"center",gap:3,flexShrink:0}} title="Fee % adicional (recargo tarjeta / fee de agencia) que se suma al Ad Spend de ESTA cuenta">
                   <span style={{fontSize:10,color:T.textSm}}>fee</span>

@@ -1075,6 +1075,7 @@ export default async function handler(req, res) {
       // = { adAccountId: % }. Migración: si no hay % por cuenta, se usa el fee global
       // legacy (margenesDolar.feeAdSpend) para TODAS las cuentas — así nadie pierde su %.
       const metaFees = (userData.margenesMetaAdFees && typeof userData.margenesMetaAdFees==="object" && !Array.isArray(userData.margenesMetaAdFees)) ? userData.margenesMetaAdFees : {};
+      const metaDesde = (userData.margenesMetaAdDesde && typeof userData.margenesMetaAdDesde==="object") ? userData.margenesMetaAdDesde : {};
       const legacyMetaFeePct = parseFloat(userData.margenesDolar?.feeAdSpend)||0;
       const metaFeeFor = (accId) => { const bare=String(accId).replace(/^act_/,""); const v = (metaFees[bare]!=null)?metaFees[bare]:(metaFees["act_"+bare]!=null?metaFees["act_"+bare]:null); return ((v!=null?parseFloat(v):legacyMetaFeePct)||0)/100; };
       // Tienda DEMO: gasto de Meta ficticio día por día (ARS), con la MISMA forma
@@ -1118,6 +1119,8 @@ export default async function handler(req, res) {
         const fxMeta = accounts.some(a => a.currency && !["ARS", "USD"].includes(String(a.currency).toUpperCase())) ? await fxPorUsd() : null;
         const arr = await Promise.all(accounts.map(async a => {
           const bd = await fetchMetaDailySpend({ access_token: token, ad_account_id: a.id, nombre: a.nombre }, s, u, eRef);
+          // Cuenta activada después (margenesMetaAdDesde): se ignora el gasto anterior a la activación.
+          { const dsd = metaDesde[String(a.id).replace(/^act_/,"")]; if (dsd) for (const f of Object.keys(bd)) if (f < dsd) delete bd[f]; }
           const curCode = String(a.currency || "ARS").toUpperCase();
           const origCuenta = Object.values(bd).reduce((t, v) => t + (v.spend || 0), 0); // gasto en la moneda de la cuenta, antes de convertir
           if (a.currency && a.currency !== "ARS") {
