@@ -92,12 +92,21 @@ export function utcDeLocal(fecha, hora, tz) {
 const _enVuelo = new Map();
 // ── Monedas → USD (open.er-api.com, sin clave, caché 6 h en memoria) ──
 let _fx = null, _fxAt = 0;
-export async function fxPorUsd() {
-  if (_fx && Date.now() - _fxAt < 6 * 3600000) return _fx;
-  try { const j = await (await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(6000) })).json(); if (j?.rates) { _fx = { ...j.rates }; _fxAt = Date.now(); } } catch (_) {}
-  // Pesos argentinos: dólar cripto (venta), no el oficial. El resto de las monedas, oficial.
-  try { const c = await (await fetch("https://dolarapi.com/v1/dolares/cripto", { signal: AbortSignal.timeout(5000) })).json(); if (_fx && Number(c?.venta) > 0) { _fx.ARS = Number(c.venta); _fx._arsVista = Math.min(Number(c.compra) || Infinity, Number(c.venta)); _fx._arsCripto = true; } } catch (_) {}
-  return _fx || { USD: 1 };
+// tipo = cotización de pesos argentinos: oficial (la de Impultienda), cripto, blue o bolsa (MEP). El resto de las monedas, oficial.
+const _fxArs = {};
+export async function fxPorUsd(tipo = "cripto") {
+  if (!["oficial", "cripto", "blue", "bolsa"].includes(tipo)) tipo = "cripto";
+  if (!(_fx && Date.now() - _fxAt < 6 * 3600000)) {
+    try { const j = await (await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(6000) })).json(); if (j?.rates) { _fx = { ...j.rates }; _fxAt = Date.now(); } } catch (_) {}
+  }
+  const ca = _fxArs[tipo];
+  if (!ca || Date.now() - ca.at > 30 * 60000) {
+    try { const c = await (await fetch(`https://dolarapi.com/v1/dolares/${tipo}`, { signal: AbortSignal.timeout(5000) })).json(); if (Number(c?.venta) > 0) _fxArs[tipo] = { venta: Number(c.venta), compra: Number(c.compra) || Number(c.venta), at: Date.now() }; } catch (_) {}
+  }
+  const out = { ...(_fx || { USD: 1 }) };
+  const a = _fxArs[tipo];
+  if (a) { out.ARS = a.venta; out._arsVista = tipo === "cripto" ? Math.min(a.compra, a.venta) : a.venta; out._arsCripto = tipo === "cripto"; out._arsTipo = tipo; }
+  return out;
 }
 // Monedas que se pueden elegir en el Dashboard (cotización por 1 USD).
 const MONEDAS_VISTA = ["USD","ARS","EUR","GBP","RON","MDL","PLN","TRY","ZAR","BRL","MXN","CLP","COP","UYU","PEN","PYG","BOB","CAD","AUD","CHF","JPY","CNY","INR","HUF","CZK","SEK","NOK","DKK","AED","ILS"];
@@ -849,7 +858,7 @@ async function linksDeAnuncios(db, uid, ads, adToken) {
 }
 const tokensNombre = (x) => norm(x).split(" ").filter(w => w.length >= 3);
 
-export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Buenos_Aires") {
+export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Buenos_Aires", dolarTipo = "oficial") {
   if (!tzValida(tz)) tz = "America/Argentina/Buenos_Aires";
   const cfg = (await db.collection("users").doc(uid).collection("impultienda_cfg").doc("main").get()).data() || {};
   // El día va de 00:00 a 00:00 en la zona elegida.
@@ -865,7 +874,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   // El número de orden de Impultienda es único en toda la plataforma: una importada se descarta si el webhook trajo esa orden.
   const delWebhook = new Set(todas.filter(o => !o.importado && o.orden != null).map(o => String(o.orden)));
   const ordenes = todas.filter(o => !o.ignorada && (!o.importado || !delWebhook.has(String(o.orden))));
-  const fx = await fxPorUsd();
+  const fx = await fxPorUsd(dolarTipo);
   const delRango = ordenes.filter(o => o.ev_approved && Date.parse(o.ev_approved) >= desdeMs && Date.parse(o.ev_approved) < hastaMs);
   // Las recuperadas de Stripe (sin webhook todavía) se rehacen en cada actualización con la regla vigente.
   const reh = new Set(delRango.filter(o => o.recuperada_stripe && !o.items));
@@ -1073,7 +1082,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   tot.fijos = fijos; tot.fijosMes = fijosMes; tot.aceptaronPost = aceptaron.size;
   tot.roas = tot.gasto ? tot.ventas / tot.gasto : null;
   tot.cpa = tot.n ? tot.gasto / tot.n : null;
-  return { desde, hasta, zona: tz, porCuenta: cuentasLista, filas: lista, totales: tot, tiendas: tiendasLista, campanas: Object.values(campanas).sort((a, b) => (b.ventas + b.gasto) - (a.ventas + a.gasto)), meta: { cuentas: meta.cuentas, sinHora: meta.sinHora, errores: meta.errores }, stripe, mp, comisionPromedio: { pct: feePct, fijo: feeFijo, real: pctReal != null, cruzadas: conFee.length }, ventas: ventasLista.sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, 2000), fx: Object.fromEntries(MONEDAS_VISTA.filter(c => fx[c]).map(c => [c, c === "ARS" && fx._arsVista ? fx._arsVista : fx[c]])), arsCripto: !!fx._arsCripto, generado: new Date().toISOString() };
+  return { desde, hasta, zona: tz, porCuenta: cuentasLista, filas: lista, totales: tot, tiendas: tiendasLista, campanas: Object.values(campanas).sort((a, b) => (b.ventas + b.gasto) - (a.ventas + a.gasto)), meta: { cuentas: meta.cuentas, sinHora: meta.sinHora, errores: meta.errores }, stripe, mp, comisionPromedio: { pct: feePct, fijo: feeFijo, real: pctReal != null, cruzadas: conFee.length }, ventas: ventasLista.sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, 2000), fx: Object.fromEntries(MONEDAS_VISTA.filter(c => fx[c]).map(c => [c, c === "ARS" && fx._arsVista ? fx._arsVista : fx[c]])), arsCripto: !!fx._arsCripto, arsTipo: fx._arsTipo || null, generado: new Date().toISOString() };
 }
 
 // Las 16 métricas del Dashboard digital, calculadas en Growith (las usa también el conector de Claude).
@@ -1469,14 +1478,15 @@ export default async function handler(req, res) {
       if (Date.parse(hasta) - Date.parse(desde) > 31 * 86400000) return res.status(400).json({ error: "Máximo 31 días." });
       // Caché por rango (fresh=1 la saltea): 30 s si incluye hoy, para que el gasto se vea casi en vivo; 10 min si es pasado.
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v11_${desde}_${hasta}_${tz.replace(/\//g, "-")}`);
+      const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v12_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
       }
       const vk = cacheRef.path;
       let pr = _enVuelo.get(vk);
-      if (!pr) { pr = porHora(db, uid, desde, hasta, tz).finally(() => _enVuelo.delete(vk)); _enVuelo.set(vk, pr); }
+      if (!pr) { pr = porHora(db, uid, desde, hasta, tz, dolarTipo).finally(() => _enVuelo.delete(vk)); _enVuelo.set(vk, pr); }
       const out = await pr;
       await cacheRef.set({ ts: Date.now(), body: JSON.stringify(out) }).catch(() => {});
       return res.json(out);

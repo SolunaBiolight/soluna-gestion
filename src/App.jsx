@@ -19625,14 +19625,17 @@ function AppImpultiendaDash({T,user,tab="dashboard",setTab}){
   const [editCards,setEditCards]=useState(false);
   const [mon,setMonS]=useState(()=>{ try{ return localStorage.getItem("growith_imp_moneda")||"USD"; }catch(_){ return "USD"; } });
   const setMon=(v)=>{ setMonS(v); try{ localStorage.setItem("growith_imp_moneda",v); }catch(_){} };
+  // Dólar para pesos argentinos: por defecto el oficial (el que usa Impultienda).
+  const [dolarArs,setDolarArsS]=useState(()=>{ try{ return localStorage.getItem("growith_imp_dolar")||"oficial"; }catch(_){ return "oficial"; } });
+  const setDolarArs=(v)=>{ setDolarArsS(v); try{ localStorage.setItem("growith_imp_dolar",v); }catch(_){} };
   const enCurso=useRef(false);
   const cargar = async(fresh=false)=>{
     if(!uid) return; if(enCurso.current){ enCurso.pend=true; return; } enCurso.current=true; setCargando(true); setErr(null);
-    try{ const r=await authFetch(`/api/impultienda?action=por_hora&uid=${uid}&desde=${desde}&hasta=${hasta}&tz=${encodeURIComponent(tz)}${fresh?"&fresh=1":""}`); const j=await r.json(); if(j.error) throw new Error(j.error); setData(j); }
+    try{ const r=await authFetch(`/api/impultienda?action=por_hora&uid=${uid}&desde=${desde}&hasta=${hasta}&tz=${encodeURIComponent(tz)}&dolar=${dolarArs}${fresh?"&fresh=1":""}`); const j=await r.json(); if(j.error) throw new Error(j.error); setData(j); }
     catch(e){ setErr(e.message); } finally{ enCurso.current=false; setCargando(false); if(enCurso.pend){ enCurso.pend=false; setTimeout(()=>cargarRef.current(true),0); } }
   };
   const cargarRef=useRef(cargar); cargarRef.current=cargar;
-  useEffect(()=>{ if(vista!=="conexion") cargar(); /* eslint-disable-next-line */ },[uid,desde,hasta,vista,tz]);
+  useEffect(()=>{ if(vista!=="conexion") cargar(); /* eslint-disable-next-line */ },[uid,desde,hasta,vista,tz,dolarArs]);
   // Gasto casi en vivo: cada 30 s mientras el rango incluye hoy (el server cachea 30 s).
   useEffect(()=>{ const id=setInterval(()=>{ if(document.visibilityState!=="hidden"&&hasta===hoy&&vista!=="conexion") cargarRef.current(); },30000); return ()=>clearInterval(id); /* eslint-disable-next-line */ },[desde,hasta,vista,hoy]);
   // Venta al instante: el webhook escribe users/{uid}.imp_pulso y acá se recarga en el momento.
@@ -19698,13 +19701,14 @@ function AppImpultiendaDash({T,user,tab="dashboard",setTab}){
                   {id:"mes",label:"Este mes",range:()=>[ini(y,m),hoy]},{id:"mes-1",label:"Mes pasado",range:()=>[m===1?ini(y-1,12):ini(y,m-1),finMesAnt]}]; })()}/></GhFiltroPill>
             <GhTzSelect T={T} value={tz} onChange={setTz}/>
             <GhMonSelect T={T} value={mon} onChange={setMon}/>
+            {mon==="ARS" && <select value={dolarArs} onChange={e=>setDolarArs(e.target.value)} title="Con qué dólar se pasan los montos a pesos" style={{...inp,width:"auto"}}><option value="oficial">Dólar oficial (Impultienda)</option><option value="cripto">Dólar cripto</option><option value="bolsa">Dólar MEP</option><option value="blue">Dólar blue</option></select>}
             {vista==="hora" && <DepSeg T={T} value={gran} onChange={setGran} items={[["hora","Por hora"],["dia","Por día"]]}/>}
             {vista==="hora" && tiendas.length>1 && (
               <select value={tiendaSel} onChange={e=>setTiendaSel(e.target.value)} style={{...inp,width:"auto"}}>
                 <option value="todas">Todas las tiendas</option>{tiendas.filter(x=>x.id===tiendaSel||filas.some(f=>f.tienda===x.id&&f.n>0)).map(x=><option key={x.id} value={x.id}>{x.nombre}</option>)}
               </select>)}
             <div style={{marginLeft:"auto",display:"flex",gap:DS.sp.sm,alignItems:"center"}}>
-              <span style={{fontSize:DS.font.sm,color:T.textSm}}>{data?.generado?`${ghImpMon.cod}${ghImpMon.cod!=="USD"?` (1 US$ = ${ghImpMon.r.toLocaleString("es-AR",{maximumFractionDigits:2})}${ghImpMon.cod==="ARS"&&data?.arsCripto?" cripto":""})`:""} · actualizado ${new Date(data.generado).toLocaleTimeString("es-AR",{hour:"2-digit",minute:"2-digit",timeZone:tz})}`:""}</span>
+              <span style={{fontSize:DS.font.sm,color:T.textSm}}>{data?.generado?`${ghImpMon.cod}${ghImpMon.cod!=="USD"?` (1 US$ = ${ghImpMon.r.toLocaleString("es-AR",{maximumFractionDigits:2})}${ghImpMon.cod==="ARS"&&data?.arsTipo?" "+({oficial:"oficial",cripto:"cripto",bolsa:"MEP",blue:"blue"}[data.arsTipo]||""):(ghImpMon.cod==="ARS"&&data?.arsCripto?" cripto":"")})`:""} · actualizado ${new Date(data.generado).toLocaleTimeString("es-AR",{hour:"2-digit",minute:"2-digit",timeZone:tz})}`:""}</span>
             </div>
           </div>
           {err && <Card T={T}><span style={{color:T.red,fontSize:DS.font.base}}>{err}</span></Card>}
