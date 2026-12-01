@@ -19631,11 +19631,11 @@ function AppImpultiendaDash({T,user,tab="dashboard",setTab}){
   const enCurso=useRef(false);
   const cargar = async(fresh=false)=>{
     if(!uid) return; if(enCurso.current){ enCurso.pend=true; return; } enCurso.current=true; setCargando(true); setErr(null);
-    try{ const r=await authFetch(`/api/impultienda?action=por_hora&uid=${uid}&desde=${desde}&hasta=${hasta}&tz=${encodeURIComponent(tz)}&dolar=${dolarArs}${fresh?"&fresh=1":""}`); const j=await r.json(); if(j.error) throw new Error(j.error); setData(j); }
+    try{ const r=await authFetch(`/api/impultienda?action=por_hora&uid=${uid}&desde=${desde}&hasta=${hasta}&tz=${encodeURIComponent(tz)}&dolar=${dolarArs}&mon=${mon}${fresh?"&fresh=1":""}`); const j=await r.json(); if(j.error) throw new Error(j.error); setData(j); }
     catch(e){ setErr(e.message); } finally{ enCurso.current=false; setCargando(false); if(enCurso.pend){ enCurso.pend=false; setTimeout(()=>cargarRef.current(true),0); } }
   };
   const cargarRef=useRef(cargar); cargarRef.current=cargar;
-  useEffect(()=>{ if(vista!=="conexion") cargar(); /* eslint-disable-next-line */ },[uid,desde,hasta,vista,tz,dolarArs]);
+  useEffect(()=>{ if(vista!=="conexion") cargar(); /* eslint-disable-next-line */ },[uid,desde,hasta,vista,tz,dolarArs,mon]);
   // Gasto casi en vivo: cada 30 s mientras el rango incluye hoy (el server cachea 30 s).
   useEffect(()=>{ const id=setInterval(()=>{ if(document.visibilityState!=="hidden"&&hasta===hoy&&vista!=="conexion") cargarRef.current(); },30000); return ()=>clearInterval(id); /* eslint-disable-next-line */ },[desde,hasta,vista,hoy]);
   // Venta al instante: el webhook escribe users/{uid}.imp_pulso y acá se recarga en el momento.

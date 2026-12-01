@@ -858,7 +858,7 @@ async function linksDeAnuncios(db, uid, ads, adToken) {
 }
 const tokensNombre = (x) => norm(x).split(" ").filter(w => w.length >= 3);
 
-export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Buenos_Aires", dolarTipo = "oficial") {
+export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Buenos_Aires", dolarTipo = "oficial", vistaMon = "USD") {
   if (!tzValida(tz)) tz = "America/Argentina/Buenos_Aires";
   const cfg = (await db.collection("users").doc(uid).collection("impultienda_cfg").doc("main").get()).data() || {};
   // El día va de 00:00 a 00:00 en la zona elegida.
@@ -909,7 +909,15 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   const campDeIdx = (utm) => { const x = atribuirUtm(utm, idxUtm); return x?.c && campIdx[x.c] ? x.c : null; };
   for (const o of ordenes) {
     const tid = o.store_id || "SIN_TIENDA";
-    const usd = aUsd(o.total, o.moneda, fx) ?? 0;
+    // En dólares vale lo que registró Impultienda. Si se mira en la moneda en que se cobró la venta,
+    // se muestra el monto exacto que entró (el front multiplica por la misma cotización con que se divide acá).
+    let usd = aUsd(o.total, o.moneda, fx) ?? 0;
+    if (vistaMon && vistaMon !== "USD") {
+      const rV = vistaMon === "ARS" && fx._arsVista ? fx._arsVista : fx[vistaMon];
+      const bm = String(o.buyer_moneda || "").toUpperCase(), mm = String(o.moneda || "").toUpperCase();
+      const orig = bm === vistaMon && o.buyer_total != null ? Number(o.buyer_total) : (mm === vistaMon ? Number(o.total) : null);
+      if (rV > 0 && orig != null && isFinite(orig)) usd = orig / rV;
+    }
     if (enRango(o.ev_approved)) {
       const a = zonaDe(o.ev_approved, tz); const f = fila(a.fecha, a.hora, tid);
       // Una venta = la compra principal; el post-compra suma facturación pero NO es otra venta (igual que Impultienda).
@@ -1479,14 +1487,15 @@ export default async function handler(req, res) {
       // Caché por rango (fresh=1 la saltea): 30 s si incluye hoy, para que el gasto se vea casi en vivo; 10 min si es pasado.
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v12_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}`);
+      const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v12_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
       }
       const vk = cacheRef.path;
       let pr = _enVuelo.get(vk);
-      if (!pr) { pr = porHora(db, uid, desde, hasta, tz, dolarTipo).finally(() => _enVuelo.delete(vk)); _enVuelo.set(vk, pr); }
+      if (!pr) { pr = porHora(db, uid, desde, hasta, tz, dolarTipo, vistaMon).finally(() => _enVuelo.delete(vk)); _enVuelo.set(vk, pr); }
       const out = await pr;
       await cacheRef.set({ ts: Date.now(), body: JSON.stringify(out) }).catch(() => {});
       return res.json(out);
