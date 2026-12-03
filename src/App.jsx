@@ -36043,9 +36043,100 @@ function MetaPublisher({ T, metaApi, accId, cur, tokenDead, uid: uidProp }) {
 // ── Reglas de escala automática (Meta → Reglas de escala). Motor en api/_reglas.js ──
 // Las reglas son JSON que escribe el asistente de IA del usuario por el conector (reglas_crear / reglas_editar).
 // Acá solo se MUESTRAN (texto legible + JSON), se prenden/apagan en bloque, se simulan y se ve el registro.
-function MetaEscala({T, metaApi, metaEditable}) {
+// Formulario simple para armar una regla desde la pantalla (sin JSON): acción + condiciones + alcance + límites.
+const RG_METRICAS=[["ventas","Ventas"],["gasto","Gasto (USD)"],["roas","ROAS"],["cpa","CPA (USD)"],["revenue","Facturado (USD)"],["edad_horas","Horas desde que arrancó"],["presupuesto","Presupuesto (USD)"]];
+const RG_VENTANAS=[["hoy_local","hoy"],["ultimas_h:6","últimas 6 h"],["ultimas_h:24","últimas 24 h"],["ultimos_dias:3","últimos 3 días"],["ultimos_dias:7","últimos 7 días"],["desde_ultima_accion","desde la última acción"]];
+const RG_OPS=[">=",">","<=","<","==","!="];
+function reglaVacia(){ return { nombre:"", activa:true, accion:{tipo:"presupuesto_pct",valor:20,nivel:"campana_cbo"}, condiciones:[{metrica:"roas",ventana:"ultimos_dias:3",op:">=",valor:2},{metrica:"ventas",ventana:"ultimos_dias:3",op:">=",valor:5}], alcance:{cuentas:[],tipo:["CBO"],nombre_contiene:"",excluir_nombre_contiene:"[MANUAL]"}, horario:{desde:"06:00",hasta:"22:00"}, limites:{espera_min_misma_accion:1440,max_por_dia:1,min_edad_horas:48,tope_pct_dia:0,una_vez_por_objeto:false} }; }
+function reglaAForm(r){ const conds=r.condiciones?.y?r.condiciones.y.filter(c=>c.metrica):r.condiciones?.metrica?[r.condiciones]:[]; return { nombre:r.nombre||"", activa:r.activa!==false, accion:{tipo:r.accion?.tipo||"presupuesto_pct",valor:typeof r.accion?.valor==="number"?Math.abs(r.accion.valor):20,nivel:r.accion?.nivel||"campana_cbo",bajar:(r.accion?.valor||0)<0}, condiciones:conds.map(c=>({metrica:c.metrica,ventana:c.ventana||"hoy_local",op:c.op,valor:c.valor})), alcance:{cuentas:r.alcance?.cuentas||[],tipo:r.alcance?.tipo?.length===1?r.alcance.tipo:["CBO"],nombre_contiene:(r.alcance?.nombre_contiene||[]).join(", "),excluir_nombre_contiene:(r.alcance?.excluir_nombre_contiene||[]).join(", ")}, horario:{desde:r.horario?.desde||"00:00",hasta:r.horario?.hasta||"24:00"}, limites:{espera_min_misma_accion:r.limites?.espera_min_misma_accion||0,max_por_dia:r.limites?.max_por_dia||0,min_edad_horas:r.limites?.min_edad_horas??24,tope_pct_dia:r.limites?.tope_pct_dia||0,una_vez_por_objeto:!!r.limites?.una_vez_por_objeto} }; }
+function formARegla(f,prioridad){
+  const lista=(s)=>String(s||"").split(",").map(x=>x.trim()).filter(Boolean);
+  const esPausa=f.accion.tipo==="pausar", esBajar=f.accion.tipo==="bajar";
+  const tipo=esPausa?"pausar":"presupuesto_pct";
+  const nivel=esPausa?(f.alcance.tipo[0]==="ABO"?"adset":"campana"):(f.alcance.tipo[0]==="ABO"?"adset_abo":"campana_cbo");
+  const valor=esPausa?undefined:(esBajar?-1:1)*Math.abs(Number(f.accion.valor)||0);
+  return { nombre:f.nombre.trim(), prioridad, activa:f.activa!==false,
+    alcance:{ cuentas:f.alcance.cuentas, tipo:f.alcance.tipo, nombre_contiene:lista(f.alcance.nombre_contiene), excluir_nombre_contiene:lista(f.alcance.excluir_nombre_contiene) },
+    horario:{ zona:"pais_tienda", desde:f.horario.desde, hasta:f.horario.hasta },
+    condiciones:f.condiciones.length?{y:f.condiciones.map(c=>({metrica:c.metrica,ventana:c.ventana,op:c.op,valor:Number(c.valor)}))}:null,
+    accion:{ tipo, nivel, ...(esPausa?{}:{valor}) },
+    limites:{ espera_min_misma_accion:Number(f.limites.espera_min_misma_accion)||0, max_por_dia:Number(f.limites.max_por_dia)||0, min_edad_horas:Number(f.limites.min_edad_horas)||0, tope_pct_dia:Number(f.limites.tope_pct_dia)||0, una_vez_por_objeto:!!f.limites.una_vez_por_objeto, ...(esBajar?{piso:null}:{}) } };
+}
+function FormRegla({T, inicial, cuentas, onGuardar, onCancelar, busy}) {
+  const [f,setF]=useState(inicial);
+  const up=(path,v)=>setF(p=>{ const n=JSON.parse(JSON.stringify(p)); let o=n; const ks=path.split("."); for(const k of ks.slice(0,-1)) o=o[k]; o[ks[ks.length-1]]=v; return n; });
+  const inp={padding:"7px 9px",borderRadius:8,border:`1px solid ${T.border}`,background:T.surface,color:T.text,fontSize:12,fontFamily:"inherit"};
+  const sel={...inp,cursor:"pointer"};
+  const lab={fontSize:11,fontWeight:700,color:T.textSm,textTransform:"uppercase",letterSpacing:.4,marginBottom:6};
+  const bloque={padding:12,border:`1px solid ${T.border}`,borderRadius:10,background:T.bgSoft||T.bg};
+  const esPausa=f.accion.tipo==="pausar";
+  const tipoAcc=f.accion.tipo==="pausar"?"pausar":f.accion.tipo==="bajar"?"bajar":"subir";
+  const setTipo=(t)=>setF(p=>({...p,accion:{...p.accion,tipo:t==="subir"?"presupuesto_pct":t}}));
+  const toggleCta=(id)=>up("alcance.cuentas",f.alcance.cuentas.includes(id)?f.alcance.cuentas.filter(x=>x!==id):[...f.alcance.cuentas,id]);
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:12,marginTop:12}}>
+      <div style={{display:"grid",gridTemplateColumns:"1fr auto",gap:10,alignItems:"end"}}>
+        <div><div style={lab}>Nombre de la regla</div><input value={f.nombre} onChange={e=>up("nombre",e.target.value)} placeholder="Ej.: Subir si vende bien" style={{...inp,width:"100%",boxSizing:"border-box"}}/></div>
+        <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:T.text,fontWeight:600,paddingBottom:4}}><DSToggle T={T} active={f.activa} onToggle={()=>up("activa",!f.activa)}/>{f.activa?"Activa":"Pausada"}</label>
+      </div>
+      <div style={bloque}>
+        <div style={lab}>Qué hace</div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+          {[["subir","Subir presupuesto"],["bajar","Bajar presupuesto"],["pausar","Pausar"]].map(([v,l])=><button key={v} onClick={()=>setTipo(v)} style={{...inp,cursor:"pointer",fontWeight:600,background:tipoAcc===v?T.accentSolid:T.surface,color:tipoAcc===v?"#fff":T.text,borderColor:tipoAcc===v?T.accentSolid:T.border}}>{l}</button>)}
+          {!esPausa&&<><input type="number" min={1} max={100} value={f.accion.valor} onChange={e=>up("accion.valor",e.target.value)} style={{...inp,width:70}}/><span style={{fontSize:12,color:T.textMd}}>% por vez</span></>}
+          <span style={{fontSize:12,color:T.textMd,marginLeft:4}}>en</span>
+          <select value={f.alcance.tipo[0]||"CBO"} onChange={e=>up("alcance.tipo",[e.target.value])} style={sel}><option value="CBO">campañas CBO</option><option value="ABO">conjuntos ABO</option></select>
+        </div>
+      </div>
+      <div style={bloque}>
+        <div style={lab}>Cuando se cumple todo esto</div>
+        {f.condiciones.map((c,i)=>(
+          <div key={i} style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",marginBottom:6}}>
+            <select value={c.metrica} onChange={e=>up(`condiciones.${i}.metrica`,e.target.value)} style={sel}>{RG_METRICAS.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select>
+            <select value={c.ventana} onChange={e=>up(`condiciones.${i}.ventana`,e.target.value)} style={sel}>{RG_VENTANAS.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select>
+            <select value={c.op} onChange={e=>up(`condiciones.${i}.op`,e.target.value)} style={{...sel,width:62}}>{RG_OPS.map(o=><option key={o} value={o}>{o}</option>)}</select>
+            <input type="number" step="any" value={c.valor} onChange={e=>up(`condiciones.${i}.valor`,e.target.value)} style={{...inp,width:80}}/>
+            <Btn T={T} variant="ghost" size="sm" onClick={()=>up("condiciones",f.condiciones.filter((_,j)=>j!==i))}>✕</Btn>
+          </div>))}
+        <Btn T={T} variant="secondary" size="sm" onClick={()=>up("condiciones",[...f.condiciones,{metrica:"ventas",ventana:"hoy_local",op:">=",valor:1}])}>+ Agregar condición</Btn>
+        <div style={{fontSize:11,color:T.textSm,marginTop:8}}>Ventas, facturado, ROAS y CPA son los reales de Growith (Impultienda por UTM), no los de Meta. Montos en USD.</div>
+      </div>
+      <div style={bloque}>
+        <div style={lab}>Dónde aplica</div>
+        {cuentas?.length>0&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>{cuentas.map(c=><button key={c.id} onClick={()=>toggleCta(c.id)} style={{...inp,cursor:"pointer",background:f.alcance.cuentas.includes(c.id)?T.accent+"22":T.surface,borderColor:f.alcance.cuentas.includes(c.id)?T.accent:T.border,color:T.text}}>{c.nombre||c.id}</button>)}<span style={{fontSize:11,color:T.textSm,alignSelf:"center"}}>{f.alcance.cuentas.length?"":"(ninguna marcada = todas las cuentas elegidas)"}</span></div>}
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+          <div><div style={{fontSize:11,color:T.textMd,marginBottom:4}}>Solo campañas cuyo nombre contenga (coma = varios)</div><input value={f.alcance.nombre_contiene} onChange={e=>up("alcance.nombre_contiene",e.target.value)} placeholder="vacío = todas" style={{...inp,width:"100%",boxSizing:"border-box"}}/></div>
+          <div><div style={{fontSize:11,color:T.textMd,marginBottom:4}}>Nunca si el nombre contiene</div><input value={f.alcance.excluir_nombre_contiene} onChange={e=>up("alcance.excluir_nombre_contiene",e.target.value)} style={{...inp,width:"100%",boxSizing:"border-box"}}/></div>
+        </div>
+        <div style={{display:"flex",gap:8,alignItems:"center",marginTop:8,fontSize:12,color:T.textMd,flexWrap:"wrap"}}>Horario (hora del país de la tienda): de <input value={f.horario.desde} onChange={e=>up("horario.desde",e.target.value)} style={{...inp,width:64}}/> a <input value={f.horario.hasta} onChange={e=>up("horario.hasta",e.target.value)} style={{...inp,width:64}}/></div>
+      </div>
+      <div style={bloque}>
+        <div style={lab}>Frenos</div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:8,fontSize:12,color:T.textMd}}>
+          <label>Esperar entre acciones (min)<input type="number" min={0} value={f.limites.espera_min_misma_accion} onChange={e=>up("limites.espera_min_misma_accion",e.target.value)} style={{...inp,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
+          <label>Máximo de veces por día (0 = sin tope)<input type="number" min={0} value={f.limites.max_por_dia} onChange={e=>up("limites.max_por_dia",e.target.value)} style={{...inp,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
+          <label>Horas mínimas desde que arrancó<input type="number" min={0} value={f.limites.min_edad_horas} onChange={e=>up("limites.min_edad_horas",e.target.value)} style={{...inp,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
+          {tipoAcc==="subir"&&<label>Tope de suba por día (% sobre el piso, 0 = sin tope)<input type="number" min={0} value={f.limites.tope_pct_dia} onChange={e=>up("limites.tope_pct_dia",e.target.value)} style={{...inp,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>}
+        </div>
+        <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:T.text,marginTop:10}}><input type="checkbox" checked={f.limites.una_vez_por_objeto} onChange={e=>up("limites.una_vez_por_objeto",e.target.checked)}/> Una sola vez por campaña</label>
+        <div style={{fontSize:11,color:T.textSm,marginTop:8}}>{tipoAcc==="subir"?"Nunca baja del presupuesto inicial (o del último que pusiste a mano).":tipoAcc==="bajar"?"Puede bajar todo lo que haga falta, de a un paso por vez.":"Lo pausado no se vuelve a prender solo: eso lo hacés vos."}</div>
+      </div>
+      <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
+        <Btn T={T} variant="ghost" size="sm" onClick={onCancelar} disabled={busy}>Cancelar</Btn>
+        <Btn T={T} size="sm" onClick={()=>onGuardar(f)} disabled={busy||!f.nombre.trim()}>{busy?"Guardando…":"Guardar regla"}</Btn>
+      </div>
+    </div>);
+}
+
+function MetaEscala({T, metaApi, metaEditable, cuentas}) {
   const [d,setD]=useState(null); const [cargando,setCargando]=useState(true);
   const [busy,setBusy]=useState(""); const [prueba,setPrueba]=useState(null); const [verJson,setVerJson]=useState({}); const [verLogica,setVerLogica]=useState(false);
+  const [editando,setEditando]=useState(null); // null | {id?, form}
+  async function guardarRegla(f){ setBusy("guardar"); const regla=formARegla(f, editando?.prioridad ?? (reglas.length+1)*10); const r=await metaApi("escala_regla_guardar","POST",{id:editando?.id||null,regla}); setBusy(""); if(r.error) return toast(r.error,"error"); toast(editando?.id?"Regla actualizada":"Regla creada","success"); setEditando(null); cargar(); }
+  async function borrarRegla(r0){ if(!confirm(`¿Borrar la regla "${r0.nombre}"?`)) return; const r=await metaApi("escala_regla_borrar","POST",{id:r0.id}); if(r.error) return toast(r.error,"error"); cargar(); }
+  async function pausarRegla(r0){ const r=await metaApi("escala_regla_guardar","POST",{id:r0.id,regla:{...r0,activa:r0.activa===false}}); if(r.error) return toast(r.error,"error"); cargar(); }
+  async function mover(i,dir){ const ids=reglas.map(r=>r.id); const j=i+dir; if(j<0||j>=ids.length) return; [ids[i],ids[j]]=[ids[j],ids[i]]; const r=await metaApi("escala_reglas_orden","POST",{ids}); if(r.error) return toast(r.error,"error"); cargar(); }
+  async function cargarBase(){ setBusy("base"); const r=await metaApi("escala_reglas_base","POST",{}); setBusy(""); if(r.error) return toast(r.error,"error"); toast("Reglas base cargadas, en modo solo avisar","success"); cargar(); }
   const cargar=async()=>{ const r=await metaApi("escala_get"); if(!r.error) setD(r); setCargando(false); };
   useEffect(()=>{ cargar(); const t=setInterval(cargar,60000); return ()=>clearInterval(t); },[]);
   const cfg=d?.cfg||{}; const reglas=d?.reglas||[];
@@ -36072,11 +36163,11 @@ function MetaEscala({T, metaApi, metaEditable}) {
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:12,flexWrap:"wrap"}}>
           <div>
             <div style={{fontSize:16,fontWeight:700,color:T.text}}>Reglas de escala automática</div>
-            <div style={{fontSize:12,color:T.textMd,marginTop:4,maxWidth:680}}>Las reglas las carga tu asistente de IA con el conector de Growith (<code>reglas_crear</code>, <code>reglas_editar</code>, <code>reglas_simular</code>); acá se ven tal cual las ejecuta el motor. Growith las corre cada 15 minutos (:00, :15, :30 y :45, en la hora local del país de cada tienda) sobre todas las campañas activas, con el gasto de Meta y tus ventas reales. Es código determinístico, sin IA: con los mismos datos hace siempre lo mismo. Si una vuelta trae errores, no toca nada. Lo que cambies a mano pasa a ser el nuevo punto de partida y piso.</div>
+            <div style={{fontSize:12,color:T.textMd,marginTop:4,maxWidth:680}}>Armá tus reglas acá (o pedíselas a tu asistente de IA por el conector de Growith). Se evalúan en orden, de arriba hacia abajo: <b>la primera que aplica a una campaña gana</b> y esa campaña no recibe otra acción en la misma vuelta, así nunca se contradicen. Growith las corre cada 15 minutos (:00, :15, :30 y :45, en la hora local del país de cada tienda) sobre todas las campañas activas, con el gasto de Meta y tus ventas reales. Es código determinístico, sin IA: con los mismos datos hace siempre lo mismo. Si una vuelta trae errores, no toca nada. Lo que cambies a mano pasa a ser el nuevo punto de partida y piso.</div>
           </div>
           <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap"}}>
             <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:T.text,fontWeight:600}}><DSToggle T={T} active={cfg.activo!==false} onToggle={()=>estado({activo:cfg.activo===false})}/>{cfg.activo!==false?"Motor activo":"Motor apagado"}</label>
-            <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:T.text,fontWeight:600}} title="En simulación registra lo que haría sin tocar Meta"><DSToggle T={T} active={!!cfg.simular} onToggle={()=>estado({simular:!cfg.simular})}/>Solo simular</label>
+            <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:T.text,fontWeight:600}} title="En simulación registra lo que haría sin tocar Meta"><DSToggle T={T} active={!!cfg.simular} onToggle={()=>estado({simular:!cfg.simular})}/>{cfg.simular?"Solo avisar (no toca Meta)":"Ejecuta en Meta"}</label>
             <Btn T={T} variant="secondary" size="sm" onClick={probar} disabled={busy==="probar"||!reglas.some(r=>r.activa!==false)}>{busy==="probar"?"Revisando…":"Probar ahora"}</Btn>
           </div>
         </div>
@@ -36094,22 +36185,37 @@ function MetaEscala({T, metaApi, metaEditable}) {
 
       <Card T={T}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-          <div style={{fontSize:14,fontWeight:700,color:T.text}}>Reglas ({reglas.filter(r=>r.activa!==false).length} activas de {reglas.length})</div>
-          <Btn T={T} variant="ghost" size="sm" onClick={()=>setVerLogica(v=>!v)}>{verLogica?"Ocultar cómo decide el motor":"Cómo decide el motor"}</Btn>
+          <div style={{fontSize:14,fontWeight:700,color:T.text}}>Reglas, en orden de prioridad ({reglas.filter(r=>r.activa!==false).length} activas de {reglas.length})</div>
+          <div style={{display:"flex",gap:8}}>
+            <Btn T={T} variant="ghost" size="sm" onClick={()=>setVerLogica(v=>!v)}>{verLogica?"Ocultar cómo decide":"Cómo decide"}</Btn>
+            {!editando&&<Btn T={T} size="sm" onClick={()=>setEditando({form:reglaVacia()})}>+ Nueva regla</Btn>}
+          </div>
         </div>
         {verLogica&&<ol style={{margin:"10px 0 0",paddingLeft:18,fontSize:12,color:T.textMd,lineHeight:1.6,fontFamily:F}}>{(d?.logica||[]).map((l,i)=><li key={i}>{l}</li>)}</ol>}
-        {reglas.length===0&&<div style={{fontSize:12,color:T.textSm,marginTop:10}}>Todavía no hay reglas. Pedile a tu asistente de IA (con el conector de Growith conectado) que las cree con <code>reglas_crear</code>; antes puede probarlas con <code>reglas_simular</code>.</div>}
-        {reglas.map(r=>(
+        {editando&&!editando.id&&<FormRegla T={T} inicial={editando.form} cuentas={cuentas} busy={busy==="guardar"} onGuardar={guardarRegla} onCancelar={()=>setEditando(null)}/>}
+        {reglas.length===0&&!editando&&<div style={{marginTop:12,padding:14,border:`1px dashed ${T.border}`,borderRadius:10}}>
+          <div style={{fontSize:13,fontWeight:600,color:T.text}}>Todavía no hay reglas</div>
+          <div style={{fontSize:12,color:T.textMd,marginTop:4,lineHeight:1.5}}>Podés arrancar con las 3 reglas base, en este orden: <b>1. Cortar</b> la campaña que gastó US$ 40 hoy sin vender · <b>2. Bajar</b> 20 % si el ROAS de 3 días es menor a 1,3 (con 3+ ventas) · <b>3. Subir</b> 20 % si el ROAS de 3 días es 2 o más (con 5+ ventas). Quedan en modo "solo avisar": ves qué haría sin que toque Meta, y las ajustás como quieras.</div>
+          <div style={{display:"flex",gap:8,marginTop:10}}><Btn T={T} size="sm" onClick={cargarBase} disabled={busy==="base"}>{busy==="base"?"Cargando…":"Cargar las 3 reglas base"}</Btn><Btn T={T} variant="secondary" size="sm" onClick={()=>setEditando({form:reglaVacia()})}>Armar la mía</Btn></div>
+        </div>}
+        {reglas.map((r,i)=>(
           <div key={r.id} style={{padding:"10px 0",borderBottom:`1px solid ${T.border}`,fontFamily:F}}>
             <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+              <div style={{display:"flex",flexDirection:"column",gap:0}}><button onClick={()=>mover(i,-1)} disabled={i===0} title="Subir prioridad" style={{background:"none",border:"none",cursor:i===0?"default":"pointer",color:i===0?T.border:T.textMd,fontSize:11,padding:"0 4px",lineHeight:1}}>▲</button><button onClick={()=>mover(i,1)} disabled={i===reglas.length-1} title="Bajar prioridad" style={{background:"none",border:"none",cursor:i===reglas.length-1?"default":"pointer",color:i===reglas.length-1?T.border:T.textMd,fontSize:11,padding:"0 4px",lineHeight:1}}>▼</button></div>
+              <span style={{fontSize:12,fontWeight:700,color:T.textSm,width:18}}>{i+1}.</span>
               <span style={{fontSize:13,fontWeight:700,color:T.text}}>{r.nombre}</span>
               <span style={{fontSize:10,fontWeight:700,padding:"2px 7px",borderRadius:999,background:r.activa===false?T.textSm+"22":T.green+"22",color:r.activa===false?T.textSm:T.green}}>{r.activa===false?"PAUSADA":"ACTIVA"}</span>
-              <span style={{fontSize:11,color:T.textSm}}>prioridad {r.prioridad} · v{r.version||1}{r.creada_por?` · ${r.creada_por}`:""}{r.actualizada?` · ${hora(r.actualizada)}`:""}</span>
-              <Btn T={T} variant="ghost" size="sm" onClick={()=>setVerJson(v=>({...v,[r.id]:!v[r.id]}))}>{verJson[r.id]?"Ocultar JSON":"Ver JSON"}</Btn>
+              <span style={{fontSize:11,color:T.textSm}}>v{r.version||1}{r.creada_por?` · ${r.creada_por==="growith"?"armada acá":r.creada_por}`:""}{r.actualizada?` · ${hora(r.actualizada)}`:""}</span>
+              <span style={{flex:1}}/>
+              <Btn T={T} variant="ghost" size="sm" onClick={()=>setEditando(editando?.id===r.id?null:{id:r.id,prioridad:r.prioridad,form:reglaAForm(r)})}>{editando?.id===r.id?"Cerrar":"Editar"}</Btn>
+              <Btn T={T} variant="ghost" size="sm" onClick={()=>pausarRegla(r)}>{r.activa===false?"Activar":"Pausar"}</Btn>
+              <Btn T={T} variant="ghost" size="sm" onClick={()=>borrarRegla(r)} style={{color:T.red}}>Borrar</Btn>
+              <Btn T={T} variant="ghost" size="sm" onClick={()=>setVerJson(v=>({...v,[r.id]:!v[r.id]}))}>{verJson[r.id]?"Ocultar JSON":"JSON"}</Btn>
             </div>
-            <div style={{fontSize:12,color:T.textMd,marginTop:4,lineHeight:1.5}}>{r.texto}</div>
-            {r.texto_original&&<div style={{fontSize:11,color:T.textSm,marginTop:3}}>Dicho por Claude: {r.texto_original}</div>}
+            <div style={{fontSize:12,color:T.textMd,marginTop:4,lineHeight:1.5,paddingLeft:44}}>{r.texto}</div>
+            {r.texto_original&&<div style={{fontSize:11,color:T.textSm,marginTop:3,paddingLeft:44}}>Dicho por Claude: {r.texto_original}</div>}
             {verJson[r.id]&&<pre style={{marginTop:6,fontSize:11,color:T.text,background:T.bgSoft||T.bg,border:`1px solid ${T.border}`,borderRadius:8,padding:10,overflowX:"auto"}}>{JSON.stringify({nombre:r.nombre,prioridad:r.prioridad,activa:r.activa,alcance:r.alcance,horario:r.horario,condiciones:r.condiciones,accion:r.accion,limites:r.limites},null,2)}</pre>}
+            {editando?.id===r.id&&<FormRegla T={T} inicial={editando.form} cuentas={cuentas} busy={busy==="guardar"} onGuardar={guardarRegla} onCancelar={()=>setEditando(null)}/>}
           </div>))}
       </Card>
 
@@ -38974,7 +39080,7 @@ function AppMetaAds({T, user, onHome, tab: tabProp, setTab: setTabProp}) {
           <MetaPublisher T={T} metaApi={metaApi} accId={activeAccId} cur={cur} tokenDead={tokenDead||!activeAccId} uid={uid}/>
         )}
 
-        {tab==="escala"&&(typeof window!=="undefined"&&window.__ghEsDigital?<MetaEscala T={T} metaApi={metaApi} metaEditable={metaEditable}/>:<Card T={T}><div style={{fontSize:13,color:T.textMd}}>Las reglas de escala automática son para tiendas de productos digitales (Impultienda): usan sus ventas reales por UTM.</div></Card>)}
+        {tab==="escala"&&(typeof window!=="undefined"&&window.__ghEsDigital?<MetaEscala T={T} metaApi={metaApi} metaEditable={metaEditable} cuentas={ctasElegidas}/>:<Card T={T}><div style={{fontSize:13,color:T.textMd}}>Las reglas de escala automática son para tiendas de productos digitales (Impultienda): usan sus ventas reales por UTM.</div></Card>)}
 
         {/* ── CUENTA ──────────────────────────────────── */}
         {tab==="cuenta"&&(

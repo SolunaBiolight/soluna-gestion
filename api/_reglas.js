@@ -65,6 +65,18 @@ export const ESQUEMA = {
     limites: { espera_min_misma_accion: 120, piso: "presupuesto_inicial", max_por_dia: 6, min_edad_horas: 24 },
   },
 };
+// Reglas base que carga la pantalla con un clic (orden = prioridad: cortar → bajar → subir). Todo en USD.
+export const REGLAS_BASE = [
+  { nombre: "Cortar: gasta y no vende", prioridad: 10, activa: true, alcance: { tipo: ["CBO"] }, horario: { zona: "pais_tienda", desde: "00:00", hasta: "24:00" },
+    condiciones: { y: [{ metrica: "gasto", ventana: "hoy_local", op: ">=", valor: 40 }, { metrica: "ventas", ventana: "hoy_local", op: "==", valor: 0 }] },
+    accion: { tipo: "pausar", nivel: "campana" }, limites: { min_edad_horas: 24, una_vez_por_objeto: true } },
+  { nombre: "Bajar: ROAS flojo", prioridad: 20, activa: true, alcance: { tipo: ["CBO"] }, horario: { zona: "pais_tienda", desde: "06:00", hasta: "22:00" },
+    condiciones: { y: [{ metrica: "roas", ventana: "ultimos_dias:3", op: "<", valor: 1.3 }, { metrica: "ventas", ventana: "ultimos_dias:3", op: ">=", valor: 3 }] },
+    accion: { tipo: "presupuesto_pct", valor: -20, nivel: "campana_cbo" }, limites: { max_por_dia: 1, espera_min_misma_accion: 1440, min_edad_horas: 48, piso: null } },
+  { nombre: "Subir: ROAS bueno", prioridad: 30, activa: true, alcance: { tipo: ["CBO"] }, horario: { zona: "pais_tienda", desde: "06:00", hasta: "22:00" },
+    condiciones: { y: [{ metrica: "roas", ventana: "ultimos_dias:3", op: ">=", valor: 2 }, { metrica: "ventas", ventana: "ultimos_dias:3", op: ">=", valor: 5 }] },
+    accion: { tipo: "presupuesto_pct", valor: 20, nivel: "campana_cbo" }, limites: { max_por_dia: 1, espera_min_misma_accion: 1440, min_edad_horas: 48, tope_pct_dia: 20 } },
+];
 const ESTRAT = { LOWEST_COST: ["LOWEST_COST_WITHOUT_CAP"], BID_CAP: ["LOWEST_COST_WITH_BID_CAP"], COST_CAP: ["COST_CAP"], MIN_ROAS: ["LOWEST_COST_WITH_MIN_ROAS"] };
 const esHora = (s) => /^\d{1,2}:\d{2}$/.test(String(s || "")) && aMin(s, null) != null;
 const listaStr = (v, campo, err, max = 50) => { if (v == null) return []; if (!Array.isArray(v)) { err.push(`${campo}: tiene que ser una lista`); return []; } return v.map(x => String(x ?? "").trim()).filter(Boolean).slice(0, max); };

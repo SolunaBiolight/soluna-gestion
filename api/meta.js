@@ -15,7 +15,7 @@ import { getValidDriveToken } from "./google-drive-callback.js";
 import { esDemo } from "./_demo.js";
 import { esTiendaDemo, metaDemo } from "./_demo_ads.js";
 import { utcDeLocal, zonaDe, tzValida } from "./impultienda.js";
-import { correrReglas, cronReglas, resumenDiario, hoyEn, esDigital, leerReglas, textoRegla, actualizarIndice, LOGICA_MOTOR } from "./_reglas.js";
+import { correrReglas, cronReglas, resumenDiario, hoyEn, esDigital, leerReglas, textoRegla, actualizarIndice, LOGICA_MOTOR, validarRegla, REGLAS_BASE } from "./_reglas.js";
 
 function initAdmin() {
   if (getApps().length > 0) return getFirestore();
@@ -1275,10 +1275,48 @@ export default async function handler(req, res) {
       }
       if (action === "escala_probar" && req.method === "POST") {
         // Corre una vuelta YA en simulación y sin guardar nada: muestra qué haría ahora.
-        if (!(await leerReglas(db, uid)).some(r => r.activa !== false)) return res.status(400).json({ error: "No hay reglas activas. Se cargan desde tu asistente de IA (conector de Growith)." });
+        if (!(await leerReglas(db, uid)).some(r => r.activa !== false)) return res.status(400).json({ error: "No hay reglas activas. Creá una desde la pantalla o cargá las reglas base." });
         return res.json(await correrReglas(db, uid, { forzar: true, prueba: true }));
       }
       if (action === "escala_resumen" && req.method === "POST") return res.json(await resumenDiario(db, uid, hoyEn("America/Argentina/Buenos_Aires")));
+      // ── Reglas armadas desde la pantalla (Meta → Reglas de escala) ──
+      const col = uRef.collection("meta_escala_reglas"), ahoraIso = new Date().toISOString();
+      if (action === "escala_regla_guardar" && req.method === "POST") {
+        const b = req.body || {};
+        const v = validarRegla(b.regla);
+        if (!v.ok) return res.status(400).json({ error: "La regla no es válida: " + v.errores.join(" | "), errores: v.errores });
+        if (b.id) {
+          const ref = col.doc(String(b.id)); const cur = (await ref.get()).data();
+          if (!cur) return res.status(404).json({ error: "Esa regla ya no existe" });
+          await ref.set({ regla: v.regla, actualizada: ahoraIso, version: (cur.version || 1) + 1 }, { merge: true });
+        } else {
+          await col.doc().set({ regla: v.regla, texto_original: null, version: 1, creada_por: "growith", creada: ahoraIso, actualizada: ahoraIso });
+        }
+        await actualizarIndice(db, uid);
+        return res.json({ ok: true, texto: textoRegla(v.regla) });
+      }
+      if (action === "escala_regla_borrar" && req.method === "POST") {
+        const ref = col.doc(String((req.body || {}).id || "")); if (!(await ref.get()).exists) return res.status(404).json({ error: "Esa regla ya no existe" });
+        await ref.delete(); await actualizarIndice(db, uid);
+        return res.json({ ok: true });
+      }
+      if (action === "escala_reglas_orden" && req.method === "POST") {
+        // Orden de la lista = prioridad (10, 20, 30…). La primera que aplica gana.
+        const ids = Array.isArray((req.body || {}).ids) ? (req.body || {}).ids.map(String) : [];
+        const batch = db.batch(); const cur = await col.get();
+        ids.forEach((id, i) => { const d = cur.docs.find(x => x.id === id); if (d) batch.set(d.ref, { regla: { ...(d.data().regla || {}), prioridad: (i + 1) * 10 }, actualizada: ahoraIso }, { merge: true }); });
+        await batch.commit();
+        return res.json({ ok: true });
+      }
+      if (action === "escala_reglas_base" && req.method === "POST") {
+        // Carga las 3 reglas base (cortar → bajar → subir) y deja el motor en "solo avisar".
+        if ((await col.limit(1).get()).size) return res.status(400).json({ error: "Ya hay reglas cargadas" });
+        const batch = db.batch();
+        for (const r of REGLAS_BASE) { const v = validarRegla(r); if (v.ok) batch.set(col.doc(), { regla: v.regla, texto_original: null, version: 1, creada_por: "growith", creada: ahoraIso, actualizada: ahoraIso }); }
+        batch.set(cfgRef, { activo: true, simular: true, actualizado: ahoraIso }, { merge: true });
+        await batch.commit(); await actualizarIndice(db, uid);
+        return res.json({ ok: true });
+      }
       return res.status(400).json({ error: "Acción de escala desconocida" });
     }
 
