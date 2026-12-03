@@ -872,7 +872,7 @@ async function separarTiendasAjenas(db, uid, todas) {
   const ids = [...new Set(todas.filter(o => o.store_id).map(o => String(o.store_id)))];
   const own = {};
   await Promise.all(ids.map(async id => { try { const d = await db.collection("impultienda_store_owner").doc(id).get(); if (d.exists) own[id] = d.data().uid; } catch (_) {} }));
-  for (const id of propias) if (!own[id]) { own[id] = uid; db.collection("impultienda_store_owner").doc(id).set({ uid, at: new Date().toISOString() }, { merge: true }).catch(() => {}); }
+  await Promise.all([...propias].filter(id => !own[id]).map(id => { own[id] = uid; return db.collection("impultienda_store_owner").doc(id).set({ uid, at: new Date().toISOString() }, { merge: true }).catch(e => console.error("[imp owner]", e.message)); }));
   const ajenas = todas.filter(o => o.store_id && own[o.store_id] && own[o.store_id] !== uid && !o.ignorada);
   if (!ajenas.length) return todas;
   const bd = db.batch();
@@ -1518,7 +1518,7 @@ export default async function handler(req, res) {
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
       const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v13_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v14_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
