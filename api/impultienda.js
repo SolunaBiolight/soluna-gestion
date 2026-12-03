@@ -1020,11 +1020,17 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
     for (const [d, usd] of Object.entries(x.d)) { const rd = rc[d] || (rc[d] = {}); rd[tid] = (rd[tid] || 0) + usd; rc._tot[tid] = (rc._tot[tid] || 0) + usd; }
   }
   const partes = (cid, fecha) => { const rc = reparto[cid]; if (!rc) return null; const m = rc[fecha] && Object.keys(rc[fecha]).length ? rc[fecha] : rc._tot; const t = Object.values(m).reduce((a, b) => a + b, 0); return t > 0 ? Object.entries(m).map(([tid, v]) => [tid, v / t]) : null; };
+  // Campaña nueva sin ventas todavía (gemela, escala): hereda la tienda de sus hermanas con el mismo prefijo
+  // de nombre ("GRIDCHECK LATAM ES · …", "AMISH ES · …") que sí tienen tienda por ventas.
+  const pref = (n) => norm(String(n || "").split(/[·|]/)[0]);
+  const porPref = {};
+  for (const k of Object.keys(meta.porHora)) { const [, , camp, cid] = k.split("|"); const t = tiendaPorVentas(cid || camp); const p = pref(camp); if (t && p) { const m = porPref[p] || (porPref[p] = {}); m[t] = (m[t] || 0) + 1; } }
+  const tiendaHermana = (camp) => { const m = porPref[pref(camp)]; if (!m) return null; const ks = Object.keys(m); return ks.length === 1 ? ks[0] : null; };
   const campanas = {};
   for (const [k, usd] of Object.entries(meta.porHora)) {
     const [fecha, hora, camp, cid] = k.split("|");
     if (fecha < desde || fecha > hasta) continue;
-    const tCamp = tiendaDeCampana(camp, tiendasLista) || tiendaPorVentas(cid || camp) || "SIN_ASIGNAR";
+    const tCamp = tiendaDeCampana(camp, tiendasLista) || tiendaPorVentas(cid || camp) || tiendaHermana(camp) || "SIN_ASIGNAR";
     const pp = cid && partes(cid, fecha)?.map(([t, f]) => [t === "_camp" ? tCamp : t, f]);
     const tid = pp ? [...pp].sort((a, b) => b[1] - a[1])[0][0] : tCamp;
     if (pp) for (const [t, f] of pp) fila(fecha, parseInt(hora, 10), t).gasto += usd * f;
@@ -1518,7 +1524,7 @@ export default async function handler(req, res) {
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
       const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v15_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v16_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
