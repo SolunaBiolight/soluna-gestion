@@ -19770,7 +19770,7 @@ function AppImpultiendaDash({T,user,tab="dashboard",setTab}){
                     <div onClick={toggle} role="button" style={{display:"flex",alignItems:"center",gap:DS.sp.md,cursor:"pointer",padding:"4px 6px",flexWrap:"wrap"}}>
                       <span style={{color:T.textMd,display:"inline-flex"}}>{chev(ab)}</span>
                       <div style={{minWidth:180,flex:"1 1 200px"}}>
-                        <div style={{fontSize:DS.font.lg,fontWeight:DS.w.bold,color:T.text,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>{ti.nombre}{ti.pais&&<DSBadge T={T} color={T.accent} size="sm">{ti.pais}</DSBadge>}{ti.id==="SIN_ASIGNAR"&&<span style={{fontSize:DS.font.sm,color:T.textSm,fontWeight:400}}>gasto que no se pudo asignar a una tienda</span>}</div>
+                        <div style={{fontSize:DS.font.lg,fontWeight:DS.w.bold,color:T.text,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>{ti.nombre}{ti.id==="SIN_ASIGNAR"&&<span style={{fontSize:DS.font.sm,color:T.textSm,fontWeight:400}}>gasto que no se pudo asignar a una tienda</span>}</div>
                         <div style={{fontSize:DS.font.sm,color:T.textSm,marginTop:2}}>{vacia?"Sin ventas ni gasto en el período":`${x.n} venta${x.n===1?"":"s"}${x.nUpsell?` · ${x.nUpsell} post-compra`:""}`}{ti.dominios?.length?` · ${ti.dominios.join(", ")}`:""}</div>
                       </div>
                       <div style={{display:"flex",gap:DS.sp.lg,flexWrap:"wrap",alignItems:"center"}}>
