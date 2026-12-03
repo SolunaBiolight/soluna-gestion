@@ -160,6 +160,9 @@ async function webhook(req, res, db) {
   };
   await db.collection("users").doc(uid).collection("impultienda_orders").doc(String(d.order_id)).set(orden, { merge: true });
   await delRef.set({ uid, at: new Date() }).catch(() => {});
+  // Dueño de la tienda: el webhook (firmado con la clave de esta cuenta) manda. Las ventas recuperadas por Stripe/MP
+  // de una tienda de OTRA cuenta (pasarela compartida) se mueven a su dueño en porHora.
+  if (orden.store_id) await db.collection("impultienda_store_owner").doc(String(orden.store_id)).set({ uid, nombre: orden.store_nombre || null, at: new Date().toISOString() }, { merge: true }).catch(() => {});
   // Venta nueva: se borran los reportes en caché para que el Dashboard la muestre al instante.
   try { const cs = await db.collection("users").doc(uid).collection("impultienda_cfg").get(); const bd = db.batch(); let k = 0;
     for (const x of cs.docs) if (x.id.startsWith("cache_")) { bd.delete(x.ref); k++; } if (k) await bd.commit(); } catch (_) {}
@@ -352,6 +355,7 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     if (!UU.test(oid) || !UU.test(sid)) continue;
     // Ya recuperada antes (sin webhook todavía): se rehace para corregirla; si el webhook ya la trajo, no se toca.
     if (yaEst.has(oid)) continue;
+    { const ow = await db.collection("impultienda_store_owner").doc(sid).get().catch(() => null); if (ow?.exists && ow.data().uid !== uid) continue; }
     const prev = await db.collection("users").doc(uid).collection("impultienda_orders").doc(oid).get().catch(() => null);
     if (prev?.exists && prev.data()?.ev_approved && !(prev.data().recuperada_stripe && !prev.data().items)) continue;
     const ch = t.source || {}; const fee = aUsd(t.fee / 100, t.currency, fx);
@@ -516,6 +520,7 @@ async function mpComisiones(db, uid, ordenes, desdeMs, hastaMs) {
     if (usados.has(p.id)) continue;
     const m = new RegExp(`^(${UU}):(${UU})$`, "i").exec(String(p.external_reference || "")); if (!m) continue;
     const [, sid, oid] = m; if (yaEst.has(oid)) continue;
+    { const ow = await db.collection("impultienda_store_owner").doc(sid).get().catch(() => null); if (ow?.exists && ow.data().uid !== uid) continue; }
     const prev = await db.collection("users").doc(uid).collection("impultienda_orders").doc(oid).get().catch(() => null);
     if (prev?.exists && prev.data()?.ev_approved) continue;
     const neto = Number(p.transaction_details?.net_received_amount);
@@ -743,7 +748,8 @@ export function armarTiendas(cfg, ordenes) {
 export async function utmAtribucion(db, uid, desde, hasta, tz, idx, opts = {}) {
   const desdeMs = opts.desdeMs ?? utcDeLocal(desde, 0, tz), hastaMs = opts.hastaMs ?? utcDeLocal(addDias(hasta, 1), 0, tz);
   const snap = await db.collection("users").doc(uid).collection("impultienda_orders").where("actualizado", ">=", new Date(desdeMs - 2 * 86400000).toISOString()).get();
-  const todas = snap.docs.map(d => d.data());
+  let todas = snap.docs.map(d => d.data());
+  todas = await separarTiendasAjenas(db, uid, todas);
   const delWebhook = new Set(todas.filter(o => !o.importado && o.orden != null).map(o => String(o.orden)));
   const ordenes = todas.filter(o => !o.ignorada && (!o.importado || !delWebhook.has(String(o.orden))));
   const [fx, cfgSnap] = await Promise.all([fxPorUsd(), db.collection("users").doc(uid).collection("impultienda_cfg").doc("main").get()]);
@@ -857,6 +863,30 @@ async function linksDeAnuncios(db, uid, ads, adToken) {
   return { ...cache, ...nuevos };
 }
 const tokensNombre = (x) => norm(x).split(" ").filter(w => w.length >= 3);
+
+// Tiendas de otra cuenta Growith que se colaron (pasarela Stripe/MP compartida → venta "recuperada"):
+// se copian a la cuenta dueña (si no la tiene) y acá se marcan ignoradas. Dueño = quien recibe su webhook.
+async function separarTiendasAjenas(db, uid, todas) {
+  // Semilla del índice: tiendas cuyo webhook llega a ESTA cuenta.
+  const propias = new Set(todas.filter(o => o.store_id && !o.recuperada_stripe && !o.recuperada_mp && !o.importado && o.items).map(o => String(o.store_id)));
+  const ids = [...new Set(todas.filter(o => o.store_id).map(o => String(o.store_id)))];
+  const own = {};
+  await Promise.all(ids.map(async id => { try { const d = await db.collection("impultienda_store_owner").doc(id).get(); if (d.exists) own[id] = d.data().uid; } catch (_) {} }));
+  for (const id of propias) if (!own[id]) { own[id] = uid; db.collection("impultienda_store_owner").doc(id).set({ uid, at: new Date().toISOString() }, { merge: true }).catch(() => {}); }
+  const ajenas = todas.filter(o => o.store_id && own[o.store_id] && own[o.store_id] !== uid && !o.ignorada);
+  if (!ajenas.length) return todas;
+  const bd = db.batch();
+  for (const o of ajenas) {
+    const dueno = own[o.store_id];
+    const ref = db.collection("users").doc(dueno).collection("impultienda_orders").doc(String(o.order_id));
+    const ya = await ref.get().catch(() => null);
+    if (!ya?.exists) { const { stripe, mp, ...resto } = o; bd.set(ref, { ...resto, movida_desde: uid }, { merge: true }); }
+    bd.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(String(o.order_id)), { ignorada: true, ignoradaAt: new Date().toISOString(), ignorada_motivo: "tienda_de_otra_cuenta", movida_a: dueno }, { merge: true });
+    o.ignorada = true;
+  }
+  await bd.commit().catch(e => console.error("[imp ajenas]", e.message));
+  return todas;
+}
 
 export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Buenos_Aires", dolarTipo = "oficial", vistaMon = "USD") {
   if (!tzValida(tz)) tz = "America/Argentina/Buenos_Aires";
@@ -1488,7 +1518,7 @@ export default async function handler(req, res) {
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
       const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v12_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v13_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
