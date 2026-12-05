@@ -177,14 +177,27 @@ async function webhook(req, res, db) {
 // ── Meta: gasto por hora ART ──
 // Lista de cuentas publicitarias por token, 10 min en memoria (cambia muy poco y antes se pedía en cada carga).
 const _ctasPorToken = new Map();
-async function cuentasDelToken(tk) {
+async function cuentasDelToken(tk, db = null) {
   const k = crypto.createHash("sha1").update(tk).digest("hex");
   const hit = _ctasPorToken.get(k);
   if (hit && Date.now() - hit.ts < 10 * 60000) return hit.cuentas;
-  const r = await (await fetch(`https://graph.facebook.com/v23.0/me/adaccounts?fields=account_id,name,currency,timezone_name&limit=200&access_token=${encodeURIComponent(tk)}`, { signal: AbortSignal.timeout(20000) })).json();
-  if (r.error) throw new Error(r.error.message);
+  const ref = db ? db.collection("meta_ctas_cache").doc(k) : null;
+  let r;
+  try { r = await (await fetch(`https://graph.facebook.com/v23.0/me/adaccounts?fields=account_id,name,currency,timezone_name&limit=200&access_token=${encodeURIComponent(tk)}`, { signal: AbortSignal.timeout(20000) })).json(); }
+  catch (e) { r = { error: { message: e.message } }; }
+  if (r.error) {
+    // Límite de Meta o caída transitoria: se usa la última lista buena (memoria o Firestore) para no dejar el gasto en $0.
+    // Un token inválido (190) no tiene lista válida: se propaga.
+    const esToken = r.error.code === 190 || /access token|session has been invalidated/i.test(r.error.message || "");
+    if (!esToken) {
+      if (hit) return hit.cuentas;
+      if (ref) { try { const d = await ref.get(); if (d.exists && d.data()?.cuentas?.length) { _ctasPorToken.set(k, { ts: Date.now() - 9 * 60000, cuentas: d.data().cuentas }); return d.data().cuentas; } } catch (_) {} }
+    }
+    throw new Error(r.error.message);
+  }
   const cuentas = r.data || [];
   _ctasPorToken.set(k, { ts: Date.now(), cuentas });
+  if (ref && cuentas.length) ref.set({ ts: Date.now(), cuentas }).catch(() => {});
   return cuentas;
 }
 // Corre fn sobre items de a `n` a la vez.
@@ -212,7 +225,7 @@ async function metaPorHora(db, uid, desde, hasta, elegidas = [], tzU = "America/
   const fx = await fxPorUsd();
   // Qué cuentas hay que consultar (cada una con su token; una cuenta visible desde dos tokens se consulta una vez).
   const trabajos = [];
-  const listas = await Promise.all(tokens.map(tk => cuentasDelToken(tk).then(cuentas => ({ tk, cuentas })).catch(e => { errores.push(e.message); return { tk, cuentas: [] }; })));
+  const listas = await Promise.all(tokens.map(tk => cuentasDelToken(tk, db).then(cuentas => ({ tk, cuentas })).catch(e => { errores.push(e.message); return { tk, cuentas: [] }; })));
   for (const { tk, cuentas } of listas) for (const c of cuentas) {
     const id = "act_" + c.account_id;
     if (vistas.has(id)) continue; vistas.add(id);
@@ -1159,7 +1172,7 @@ async function metaAdsPorHora(db, uid, since, until, elegidas) {
   const snap = await db.collection("users").doc(uid).collection("meta_accounts").get();
   const tokens = [...new Set(snap.docs.map(d => d.data()?.access_token).filter(Boolean))];
   const fx = await fxPorUsd(); const trabajos = []; const vistas = new Set(); const filas = []; const errores = [];
-  for (const tk of tokens) { let cs = []; try { cs = await cuentasDelToken(tk); } catch (e) { errores.push(e.message); }
+  for (const tk of tokens) { let cs = []; try { cs = await cuentasDelToken(tk, db); } catch (e) { errores.push(e.message); }
     for (const c of cs) { const id = "act_" + c.account_id; if (vistas.has(id) || (elegidas.length && !elegidas.includes(id))) continue; vistas.add(id); trabajos.push({ tk, c, id }); } }
   await enParalelo(trabajos, 6, async ({ tk, c, id }) => {
     const tz = c.timezone_name || "America/Los_Angeles";
@@ -1306,7 +1319,7 @@ export default async function handler(req, res) {
       const cuentas = new Map(), errores = [];
       for (const tk of tokens) {
         // Misma lectura (con caché de 10 min) que usa el Dashboard: si Meta limita, no se pierde la lista.
-        try { for (const a of await cuentasDelToken(tk)) cuentas.set("act_" + a.account_id, { id: "act_" + a.account_id, nombre: a.name || "act_" + a.account_id, moneda: a.currency }); } catch (e) { errores.push(e.message); }
+        try { for (const a of await cuentasDelToken(tk, db)) cuentas.set("act_" + a.account_id, { id: "act_" + a.account_id, nombre: a.name || "act_" + a.account_id, moneda: a.currency }); } catch (e) { errores.push(e.message); }
       }
       const cfg = (await cfgRef.get()).data() || {};
       return res.json({ cuentas: [...cuentas.values()].sort((a, b) => String(a.nombre).localeCompare(String(b.nombre))), elegidas: cfg.metaCuentas || [], errores, tokens: tokens.length });
