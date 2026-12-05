@@ -1831,8 +1831,9 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
         // que los insights (antes iban uno detrás del otro y "Hoy" tardaba 10-20 s por cuenta).
         const tzQ = String(req.query.tz || "");
         const quiereTz = !!(tzQ && tzValida(tzQ)) && !breakdownParam;
+        const _T0 = Date.now(), _t = {}; const _mide = (k, p) => p.finally(() => { _t[k] = Date.now() - _T0; });
         const pAccTz = quiereTz ? metaGet(cfg.ad_account_id, { fields: "timezone_name" }, cfg.access_token).then(x => x?.timezone_name || null).catch(() => null) : Promise.resolve(null);
-        const pHoras = quiereTz ? (async () => {
+        const pHoras = quiereTz ? _mide("horas", (async () => {
           const dd = (f, n) => new Date(Date.parse(f + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
           const idField = level === "campaign" ? "campaign_id" : level === "adset" ? "adset_id" : "ad_id";
           const hp = { level, "time_range[since]": dd(since, -1), "time_range[until]": dd(until, 1), time_increment: 1,
@@ -1843,8 +1844,8 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
           let nx = pg.paging?.next || null, sf = 0;
           while (nx && sf < 40) { sf++; try { const j = await (await fetch(nx, { signal: AbortSignal.timeout(25000) })).json(); if (j.error) break; all.push(...(j.data || [])); nx = j.paging?.next || null; } catch (_) { break; } }
           return all;
-        })().catch(e => ({ error: e.message })) : null;
-        const pNodes = breakdownParam ? Promise.resolve({}) : (async () => {
+        })().catch(e => ({ error: e.message }))) : null;
+        const pNodes = breakdownParam ? Promise.resolve({}) : _mide("nodos", (async () => {
           const nodeMap = {};
           const nodeFields = level === "campaign" ? "id,name,status,effective_status,objective,daily_budget,lifetime_budget,bid_strategy"
                            : level === "adset"    ? "id,name,status,effective_status,daily_budget,lifetime_budget,campaign_id,bid_strategy,bid_amount,bid_constraints,daily_min_spend_target,daily_spend_cap,lifetime_min_spend_target,lifetime_spend_cap"
@@ -1902,7 +1903,7 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
             } catch (_) {}
           }
           return nodeMap;
-        })();
+        })());
         // Paginar insights — sin esto, accounts con > 500 nodos cortan los datos
         // y los nodos sobrantes caían como "sin gasto" aunque hayan gastado.
         const insightsAll = [];
@@ -1920,7 +1921,7 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
             insNext = j.paging?.next || null;
           } catch (_) { break; }
         }
-        const data = { data: insightsAll };
+        const data = { data: insightsAll }; _t.insights = Date.now() - _T0;
 
         // Con breakdown: devolvemos filas segmentadas (una por nodo × segmento),
         // sin merge de status ni zero-fill (no aplican a filas segmentadas).
@@ -2097,7 +2098,8 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
         }
         const fp = await fanpagesP;
         if (fp) for (const row of rows) row.pages = fp.porNodo[row.id] || [];
-        return res.json({ rows, since, until, level, tz: tzInfo, page_names: fp?.pageNames || {} });
+        _t.total = Date.now() - _T0;
+        return res.json({ rows, since, until, level, tz: tzInfo, page_names: fp?.pageNames || {}, _t });
       } catch (e) {
         return res.status(500).json({ error: e.message });
       }
