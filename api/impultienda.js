@@ -211,7 +211,7 @@ const fetchJson = (url) => fetch(url, { signal: AbortSignal.timeout(25000) }).th
 // Gasto de Meta por hora. Antes iba token por token y cuenta por cuenta, con tres pedidos en serie por cuenta
 // (con 10 cuentas eran ~30 pedidos encadenados y el Dashboard tardaba 20-30 s). Ahora las cuentas van de a 6
 // en paralelo y los tres pedidos de cada cuenta salen juntos.
-async function metaPorHora(db, uid, desde, hasta, elegidas = [], tzU = "America/Argentina/Buenos_Aires") {
+async function metaPorHora(db, uid, desde, hasta, elegidas = [], tzU = "America/Argentina/Buenos_Aires", vista = null) {
   const snap = await db.collection("users").doc(uid).collection("meta_accounts").get();
   const tokens = [...new Set(snap.docs.map(d => d.data()?.access_token).filter(Boolean))];
   const out = {}; // "fecha|hora|campaña" → usd
@@ -222,7 +222,11 @@ async function metaPorHora(db, uid, desde, hasta, elegidas = [], tzU = "America/
   const campCuenta = {}, nombresCuenta = {}, sinHoraCuenta = {}; // para el desglose por cuenta publicitaria
   const adGasto = {}; // ad_id → {c: campaign_id, d: {fecha: usd}} — para repartir el gasto de cada campaña por tienda según el link de sus anuncios
   const adToken = {}; // ad_id → token que lo ve
-  const fx = await fxPorUsd();
+  const fx0 = await fxPorUsd();
+  // Cuenta publicitaria en la misma moneda que se mira: su gasto exacto (se divide por la misma tasa con que el front multiplica).
+  let rV = null;
+  if (vista?.mon && vista.mon !== "USD") { const fv = await fxPorUsd(vista.tipo); rV = vista.mon === "ARS" && fv._arsVista ? fv._arsVista : fv[vista.mon]; }
+  const fx = rV > 0 ? { ...fx0, [vista.mon]: rV } : fx0;
   // Qué cuentas hay que consultar (cada una con su token; una cuenta visible desde dos tokens se consulta una vez).
   const trabajos = [];
   const listas = await Promise.all(tokens.map(tk => cuentasDelToken(tk, db).then(cuentas => ({ tk, cuentas })).catch(e => { errores.push(e.message); return { tk, cuentas: [] }; })));
@@ -482,7 +486,7 @@ function resumenMovs(txs) {
 async function mpComisiones(db, uid, ordenes, desdeMs, hastaMs) {
   // Mercado Pago Checkout llega como "mercadopago"; la tarjeta cobrada por MP llega como "card" (u otro método):
   // también se buscan en MP las que Stripe no cruzó. El cruce exige mail + monto + ±10 min, así que no hay falsos.
-  const deMp = ordenes.filter(o => !o.mp?.v2 && o.stripe?.fee == null && o.pasarela !== "stripe");
+  const deMp = ordenes.filter(o => !o.mp?.v3 && o.stripe?.fee == null && o.pasarela !== "stripe");
   let tok = null;
   try { tok = await getValidMLToken(db, uid); } catch (_) {}
   if (!tok?.accessToken) return { conectado: false };
@@ -520,7 +524,7 @@ async function mpComisiones(db, uid, ordenes, desdeMs, hastaMs) {
     const neto = Number(p.transaction_details?.net_received_amount);
     const fee = isFinite(neto) && neto > 0 ? Number(p.transaction_amount) - neto : (p.fee_details || []).filter(fd => fd.fee_payer !== "payer").reduce((a, fd) => a + (Number(fd.amount) || 0), 0);
     const usd = aUsd(fee, p.currency_id, fx); if (usd == null) continue;
-    o.mp = { id: p.id, fee: usd, v2: true };
+    o.mp = { id: p.id, fee: usd, feeOrig: fee, mon: String(p.currency_id || "").toUpperCase(), v2: true, v3: true };
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { mp: o.mp }, { merge: true }); n++; cruzadas++;
   }
   // Ventas cuyo webhook de Impultienda nunca llegó: el pago de MP trae external_reference "<store_id>:<order_id>"
@@ -545,7 +549,7 @@ async function mpComisiones(db, uid, ordenes, desdeMs, hastaMs) {
       buyer_total: Number(p.transaction_amount) || 0, buyer_moneda: String(p.currency_id || "ARS").toUpperCase(),
       pasarela: p.payment_type_id === "account_money" ? "mercadopago" : "card", post_compra: false,
       recuperada_mp: true, ev_approved: at, actualizado: new Date().toISOString(),
-      ...(feeUsd != null ? { mp: { id: p.id, fee: feeUsd, v2: true } } : {}),
+      ...(feeUsd != null ? { mp: { id: p.id, fee: feeUsd, feeOrig: Number(p.transaction_amount) - neto, mon: String(p.currency_id || "").toUpperCase(), v2: true, v3: true } } : {}),
     };
     usados.add(p.id); yaEst.add(oid); recuperadas.push(orden);
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(oid), orden, { merge: true }); n++;
@@ -908,7 +912,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   const desdeMs = utcDeLocal(desde, 0, tz), hastaMs = utcDeLocal(addDias(hasta, 1), 0, tz);
   // Todo lo que no depende de otra cosa sale a la vez: órdenes, cotizaciones, gasto de Meta e índice UTM
   // (antes iba en serie y Meta esperaba a Stripe y a Mercado Pago).
-  const pMeta = metaPorHora(db, uid, desde, hasta, cfg.metaCuentas || [], tz);
+  const pMeta = metaPorHora(db, uid, desde, hasta, cfg.metaCuentas || [], tz, { mon: vistaMon, tipo: dolarTipo });
   const pIdx = leerIndiceUtm(db, uid).catch(() => null);
   // Órdenes tocadas en el rango o un poco antes (un reembolso de hoy puede ser de una venta vieja).
   const snap = await db.collection("users").doc(uid).collection("impultienda_orders").where("actualizado", ">=", new Date(desdeMs - 40 * 86400000).toISOString()).get();
@@ -955,8 +959,8 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
     // En dólares vale lo que registró Impultienda. Si se mira en la moneda en que se cobró la venta,
     // se muestra el monto exacto que entró (el front multiplica por la misma cotización con que se divide acá).
     let usd = aUsd(o.total, o.moneda, fx) ?? 0;
-    if (vistaMon && vistaMon !== "USD") {
-      const rV = vistaMon === "ARS" && fx._arsVista ? fx._arsVista : fx[vistaMon];
+    const rV = vistaMon && vistaMon !== "USD" ? (vistaMon === "ARS" && fx._arsVista ? fx._arsVista : fx[vistaMon]) : null;
+    if (rV) {
       const bm = String(o.buyer_moneda || "").toUpperCase(), mm = String(o.moneda || "").toUpperCase();
       const orig = bm === vistaMon && o.buyer_total != null ? Number(o.buyer_total) : (mm === vistaMon ? Number(o.total) : null);
       if (rV > 0 && orig != null && isFinite(orig)) usd = orig / rV;
@@ -974,7 +978,8 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       // Con utm_content={{ad.id}} se muestra el nombre del anuncio (índice de 60 días).
       const adRaw = String(o.utm?.utm_content || ""); const ad = String(idxUtm?.a?.[adRaw]?.[0] || adRaw || "sin anuncio").slice(0, 80);
       const av = cv.anuncios[ad] || (cv.anuncios[ad] = { anuncio: ad, ventas: 0, n: 0 }); av.ventas += usd; if (!o.post_compra) av.n += 1;
-      const real = o.stripe?.fee ?? o.mp?.fee;
+      // Comisión de MP en la moneda que se mira: el monto exacto que descontó MP, sin pasar por dólar.
+      const real = o.stripe?.fee ?? (rV > 0 && o.mp?.feeOrig != null && o.mp?.mon === vistaMon ? o.mp.feeOrig / rV : o.mp?.fee);
       // % extra por método (cueva, compra de facturas, IIBB…) que el usuario suma a la comisión de ese medio.
       const esMp = o.mp?.fee != null || o.pasarela === "mercadopago";
       const extraPct = Number((cfg.extraPct || {})[esMp ? "mercadopago" : "stripe"]) || 0;
@@ -1537,7 +1542,7 @@ export default async function handler(req, res) {
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
       const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v16_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v17_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
