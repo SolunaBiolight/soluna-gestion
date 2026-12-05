@@ -1845,6 +1845,7 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
           while (nx && sf < 40) { sf++; try { const j = await (await fetch(nx, { signal: AbortSignal.timeout(25000) })).json(); if (j.error) break; all.push(...(j.data || [])); nx = j.paging?.next || null; } catch (_) { break; } }
           return all;
         })().catch(e => ({ error: e.message }))) : null;
+        const cacheRef = db.collection("users").doc(uid).collection("meta_cache").doc(`nodos_${cfg.ad_account_id}_${level}`);
         const pNodes = breakdownParam ? Promise.resolve({}) : _mide("nodos", (async () => {
           const nodeMap = {};
           const nodeFields = level === "campaign" ? "id,name,status,effective_status,objective,daily_budget,lifetime_budget,bid_strategy"
@@ -1854,7 +1855,7 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
             const nodesParams = { fields: nodeFields, limit: 200 };
             if (filteringParam) nodesParams.filtering = filteringParam;
             const edge = level === "campaign" ? "campaigns" : level === "adset" ? "adsets" : "ads";
-            let nodePage = await metaGet(`${cfg.ad_account_id}/${edge}`, nodesParams, cfg.access_token, { sinReintento: level === "adset" });
+            let nodePage = await metaGet(`${cfg.ad_account_id}/${edge}`, nodesParams, cfg.access_token, { sinReintento: true });
             for (const n of (nodePage.data || [])) nodeMap[n.id] = n;
             let nNext = nodePage.paging?.next || null;
             let nSafety = 0;
@@ -1869,8 +1870,11 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
               } catch (_) { break; }
             }
           } catch (e) {
+            _t.nodos_error = String(e.message || e).slice(0, 120);
+            // Límite de Meta: se usa el último mapa bueno de esta cuenta (hasta 1 h) en vez de esperar reintentos.
+            try { const cd = await cacheRef.get(); const c = cd.exists ? cd.data() : null; if (c?.nodeMap && Date.now() - (c.ts || 0) < 3600000 && !filteringParam) { Object.assign(nodeMap, c.nodeMap); _t.nodos_cache = true; } } catch (_) {}
             // Meta limita por separado la lectura de conjuntos: los mismos datos salen anidados en sus anuncios.
-            if (level === "adset") {
+            if (level === "adset" && !Object.keys(nodeMap).length) {
               try {
                 const dePadre = {};
                 if (filteringParam) dePadre.filtering = filteringParam;
@@ -1890,7 +1894,7 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
               const padre = level === "campaign" ? "campaign_id" : "adset_id";
               const conActivos = new Set();
               const filt = [...(filteringParam ? JSON.parse(filteringParam) : []), { field: "effective_status", operator: "IN", value: ["ACTIVE"] }];
-              let pg = await metaGet(`${cfg.ad_account_id}/ads`, { fields: padre, limit: 500, filtering: JSON.stringify(filt) }, cfg.access_token);
+              let pg = await metaGet(`${cfg.ad_account_id}/ads`, { fields: padre, limit: 500, filtering: JSON.stringify(filt) }, cfg.access_token, { sinReintento: true });
               let completo = true;
               for (let i = 0; ; i++) {
                 for (const h of pg.data || []) conActivos.add(String(h[padre]));
@@ -1902,6 +1906,7 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
               if (completo) for (const n of Object.values(nodeMap)) if (n.effective_status === "ACTIVE" && !conActivos.has(String(n.id))) n.effective_status = "SIN_ACTIVOS";
             } catch (_) {}
           }
+          if (!filteringParam && !_t.nodos_cache && Object.keys(nodeMap).length && Object.keys(nodeMap).length <= 1500) cacheRef.set({ ts: Date.now(), nodeMap }).catch(() => {});
           return nodeMap;
         })());
         // Paginar insights — sin esto, accounts con > 500 nodos cortan los datos
