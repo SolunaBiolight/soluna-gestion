@@ -616,7 +616,7 @@ export async function construirIndiceUtm(db, uid, dias = 60, base = null) {
   const elegidas = cfg.metaCuentas || [];
   const snap = await db.collection("users").doc(uid).collection("meta_accounts").get();
   const tokens = [...new Set(snap.docs.map(d => d.data()?.access_token).filter(Boolean))];
-  const idx = base ? { ...base, ts: Date.now(), c: { ...(base.c || {}) }, s: { ...(base.s || {}) }, a: { ...(base.a || {}) }, errores: [] } : { ts: Date.now(), dias, c: {}, s: {}, a: {}, errores: [] };
+  const idx = base ? { ...base, ts: Date.now(), c: { ...(base.c || {}) }, s: { ...(base.s || {}) }, a: { ...(base.a || {}) }, cc: { ...(base.cc || {}) }, errores: [] } : { ts: Date.now(), dias, c: {}, s: {}, a: {}, cc: {}, errores: [] };
   const hoy = new Date().toISOString().slice(0, 10);
   const vistas = new Set();
   for (const tk of tokens) {
@@ -633,7 +633,7 @@ export async function construirIndiceUtm(db, uid, dias = 60, base = null) {
           const r = await (await fetch(url)).json();
           if (r.error) { idx.errores.push(`${id}: ${r.error.message}`); break; }
           for (const x of r.data || []) {
-            if (x.campaign_id) idx.c[x.campaign_id] = x.campaign_name || "";
+            if (x.campaign_id) { idx.c[x.campaign_id] = x.campaign_name || ""; idx.cc[x.campaign_id] = id; }
             if (x.adset_id) idx.s[x.adset_id] = [x.adset_name || "", x.campaign_id || null];
             if (x.ad_id && Object.keys(idx.a).length < 8000) idx.a[x.ad_id] = [x.ad_name || "", x.adset_id || null, x.campaign_id || null];
           }
@@ -661,8 +661,8 @@ export async function completarIndicePorIds(db, uid, utm) {
   const patch = {};
   if (aId && !idx.a?.[aId]) { const j = await leer(aId, "name,adset_id,campaign_id"); if (j) { patch[`a.${aId}`] = [j.name || "", j.adset_id || null, j.campaign_id || null]; } }
   if (sId && !idx.s?.[sId]) { const j = await leer(sId, "name,campaign_id"); if (j) patch[`s.${sId}`] = [j.name || "", j.campaign_id || null]; }
-  if (cId && idx.c?.[cId] === undefined) { const j = await leer(cId, "name"); if (j) patch[`c.${cId}`] = j.name || ""; }
-  if (Object.keys(patch).length) await ref.set({ c: {}, s: {}, a: {} }, { merge: true }).then(() => ref.update(patch)).catch(() => {});
+  if (cId && idx.c?.[cId] === undefined) { const j = await leer(cId, "name,account_id"); if (j) { patch[`c.${cId}`] = j.name || ""; if (j.account_id) patch[`cc.${cId}`] = "act_" + j.account_id; } }
+  if (Object.keys(patch).length) await ref.set({ c: {}, s: {}, a: {}, cc: {} }, { merge: true }).then(() => ref.update(patch)).catch(() => {});
 }
 export async function leerIndiceUtm(db, uid) {
   const d = await db.collection("users").doc(uid).collection("impultienda_cfg").doc("utm_idx").get();
@@ -1091,19 +1091,19 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
     if (madre) moverA(v, madre.campKey, madre.ad || "sin anuncio (UTM perdida)", "upsell");
   }
   for (const [ck, v] of Object.entries(ventasCamp)) {
-    const c = campanas[ck] || (campanas[ck] = { key: ck, id: esIdMeta(ck) ? ck : null, nombre: ck === "SIN_CAMPANA" ? "Sin campaña (venta sin UTM que cruce)" : esIdMeta(ck) ? `${idxUtm?.c?.[ck] || `Campaña ${ck}`} (sin gasto leído: cuenta no elegida en Meta → Configuración)` : ck, tienda: null, gasto: 0 });
+    const c = campanas[ck] || (campanas[ck] = { key: ck, id: esIdMeta(ck) ? ck : null, nombre: ck === "SIN_CAMPANA" ? "Sin campaña (venta sin UTM que cruce)" : esIdMeta(ck) ? `${idxUtm?.c?.[ck] || `Campaña ${ck}`} (${idxUtm?.c?.[ck] !== undefined || idxUtm?.cc?.[ck] ? "sin gasto en el período: apagada o sin entrega" : "sin gasto leído: cuenta no elegida en Meta → Configuración"})` : ck, tienda: null, gasto: 0 });
     c.ventas = v.ventas; c.n = v.n; c.comisiones = v.comisiones;
     c.anuncios = Object.values(v.anuncios).sort((a, b) => b.ventas - a.ventas);
   }
   for (const c of Object.values(campanas)) { if (c.id && meta.metaDice?.[c.id]) c.metaDice = meta.metaDice[c.id];
-    c.cuenta = c.id ? meta.campCuenta?.[c.id] || null : null; c.cuentaNombre = c.cuenta ? meta.nombresCuenta?.[c.cuenta] || c.cuenta : null;
+    c.cuenta = c.id ? meta.campCuenta?.[c.id] || idxUtm?.cc?.[c.id] || null : null; c.cuentaNombre = c.cuenta ? meta.nombresCuenta?.[c.cuenta] || c.cuenta : null;
     c.ventas = c.ventas || 0; c.n = c.n || 0; c.comisiones = c.comisiones || 0; c.ganancia = c.ventas - c.comisiones - c.gasto; c.roas = c.gasto ? c.ventas / c.gasto : null; c.cpa = c.n && c.gasto ? c.gasto / c.n : null; }
   // Desglose por cuenta publicitaria: gasto de sus campañas (+ el de hoy aún sin hora) y las ventas reales de esas campañas por UTM.
   const reembCamp = {}; for (const v of ventasLista) reembCamp[v.campKey] = (reembCamp[v.campKey] || 0) + (v.reembolsoUsd || 0);
   const porCuenta = {};
-  const cta = (id) => porCuenta[id] || (porCuenta[id] = { id, nombre: id === "SIN_CAMPANA" ? "Ventas sin campaña" : id === "OTRA" ? "Cuentas no elegidas" : meta.nombresCuenta?.[id] || id, gasto: 0, ventas: 0, n: 0, comisiones: 0, reembolsos: 0, campanas: 0 });
+  const cta = (id) => porCuenta[id] || (porCuenta[id] = { id, nombre: id === "SIN_CAMPANA" ? "Ventas sin campaña" : id === "OTRA" ? "Cuenta no identificada" : meta.nombresCuenta?.[id] || id, gasto: 0, ventas: 0, n: 0, comisiones: 0, reembolsos: 0, campanas: 0 });
   for (const c of Object.values(campanas)) {
-    const x = cta(c.key === "SIN_CAMPANA" ? "SIN_CAMPANA" : meta.campCuenta?.[c.id] || "OTRA");
+    const x = cta(c.key === "SIN_CAMPANA" ? "SIN_CAMPANA" : c.cuenta || "OTRA");
     x.gasto += c.gasto; x.ventas += c.ventas; x.n += c.n; x.comisiones += c.comisiones; x.reembolsos += reembCamp[c.key] || 0; if (c.gasto > 0) x.campanas += 1;
   }
   for (const [id, usd] of Object.entries(meta.sinHoraCuenta || {})) cta(id).gasto += usd;
