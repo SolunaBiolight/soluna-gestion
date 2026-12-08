@@ -128,6 +128,11 @@ const SETTINGS_DEFAULTS = {
   notif: { email: "", whatsapp: "", enabled: false },
   sync_mode: "off",       // "off" | "simulacion" | "on" — stock cruzado: escribir stock en TN/ML
   sync_ml_separado: false, // true = ML fuera del pool (ni descuenta ventas ML ni escribe en ML)
+  // "central" = el stock se carga en Growith y se escribe en todos los canales.
+  // "tiendanube" = el stock se carga en Tienda Nube: Growith lo lee de ahí, lo
+  // copia a ML y le descuenta a TN las ventas de ML (ver syncVentasCuerpo).
+  sync_fuente: "central",
+  sync_fuente_desde: null, // ISO: desde cuándo manda TN (las ventas de ML de antes no se le descuentan)
 };
 
 async function getSettings(db, uid) {
@@ -172,6 +177,55 @@ async function syncLog(db, uid, entry) {
   try {
     await db.collection("users").doc(uid).collection("stock_sync_log").add({ ...entry, ts: new Date().toISOString() });
   } catch (_) {}
+}
+
+// Variante de Tienda Nube de un item: por variant_id del vínculo, por SKU o la
+// única. `cache` (Map pid → variantes) evita leer dos veces el mismo producto en
+// una corrida. Devuelve {pid, v, stock (null = TN no controla stock)} o {error}.
+async function tnVarianteDe(tn, link, item, cache) {
+  const pid = String(link.product_id || "").replace(/^TN-/, "");
+  let variants = cache && cache.get(pid);
+  if (!variants) {
+    const r = await fetch(`https://api.tiendanube.com/v1/${tn.storeId}/products/${pid}/variants`, {
+      headers: { "Authentication": `bearer ${tn.accessToken}`, "User-Agent": "GrowithApp" }, signal: AbortSignal.timeout(12000),
+    });
+    if (!r.ok) return { error: `TN HTTP ${r.status}${r.status === 401 || r.status === 403 ? " — reconectá Tienda Nube" : ""}` };
+    variants = await r.json();
+    if (!Array.isArray(variants)) return { error: "Tienda Nube no devolvió las variantes" };
+    if (cache) cache.set(pid, variants);
+  }
+  let v = link.variant_id ? variants.find(x => String(x.id) === String(link.variant_id)) : null;
+  if (!v) v = variants.find(x => normSku(x.sku) === normSku(item.sku) && normSku(item.sku));
+  if (!v && variants.length === 1) v = variants[0];
+  if (!v) return { error: `Producto TN con ${variants.length} variantes y ninguna coincide con el SKU "${item.sku || "(vacío)"}"` };
+  return { pid, v, stock: v.stock == null ? null : (parseInt(v.stock) || 0) };
+}
+async function tnEscribirStock(tn, pid, vid, stock) {
+  const w = await fetch(`https://api.tiendanube.com/v1/${tn.storeId}/products/${pid}/variants/${vid}`, {
+    method: "PUT", headers: { "Authentication": `bearer ${tn.accessToken}`, "User-Agent": "GrowithApp", "Content-Type": "application/json" },
+    body: JSON.stringify({ stock }), signal: AbortSignal.timeout(12000),
+  });
+  if (w.ok) return { ok: true };
+  const txt = await w.text().catch(() => "");
+  return { ok: false, error: `TN PUT ${w.status}: ${txt.slice(0, 120)}` };
+}
+// Reparte un total en el mapa por depósito: el principal absorbe la diferencia
+// y, si no alcanza, se descuenta de los demás (nunca deja un depósito negativo
+// salvo que el total mismo sea negativo).
+function sbwConTotal(sbw, total) {
+  const m = { ...(sbw || {}) };
+  const depP = depositoPrincipal(m);
+  let otros = Object.entries(m).filter(([k]) => k !== depP).reduce((a, [, v]) => a + (parseInt(v) || 0), 0);
+  let resto = total - otros;
+  if (resto < 0) {
+    for (const k of Object.keys(m)) {
+      if (k === depP || resto >= 0) continue;
+      const q = parseInt(m[k]) || 0; const saca = Math.min(q, -resto);
+      m[k] = q - saca; resto += saca;
+    }
+  }
+  m[depP] = resto;
+  return m;
 }
 
 // TN: el stock vive por variante → buscamos la variante cuyo SKU coincide con el
@@ -306,6 +360,69 @@ async function pushItemStock(db, uid, item, stores, settings) {
     }
   }
   return results;
+}
+
+// Un item con "Tienda Nube manda". Devuelve "ok" | "error" | "fallback".
+async function tnFuenteItem({ db, uid, tn, tnCache, tnLink, item, mlChange, stockChange, movs, newProcessed, revertidos, revertidosCambio, mode, stores, settings }) {
+  const base = { item_id: item.id, item_name: item.nombre, link_id: tnLink.product_id, platform: "tiendanube", mode, fuente: "tiendanube" };
+  let lec;
+  try { lec = await tnVarianteDe(tn, tnLink, item, tnCache); } catch (e) { lec = { error: e.message }; }
+  if (lec.error) { await syncLog(db, uid, { ...base, ok: false, error: `No se pudo leer el stock de Tienda Nube: ${lec.error}. Se reintenta en la próxima vuelta.` }); return "error"; }
+  if (lec.stock == null) {
+    if (!item.tn_sin_control_log) { await syncLog(db, uid, { ...base, ok: false, error: "En Tienda Nube esta variante no controla stock (stock infinito): Growith sigue usando el stock central para este producto." }); await item.ref.update({ tn_sin_control_log: true }).catch(() => {}); }
+    return "fallback";
+  }
+  let tnStock = lec.stock;
+  if (mlChange !== 0) {
+    const nuevo = Math.max(0, tnStock + mlChange);
+    if (nuevo !== tnStock) {
+      if (mode === "on") {
+        const w = await tnEscribirStock(tn, lec.pid, lec.v.id, nuevo).catch(e => ({ ok: false, error: e.message }));
+        if (!w.ok) { await syncLog(db, uid, { ...base, from_qty: tnStock, to_qty: nuevo, ok: false, error: `${w.error} — no se pudo pasar a Tienda Nube la venta de Mercado Libre; se reintenta en la próxima vuelta` }); return "error"; }
+        await syncLog(db, uid, { ...base, from_qty: tnStock, to_qty: nuevo, ok: true, motivo: mlChange < 0 ? "venta en Mercado Libre" : "cancelación en Mercado Libre" });
+        tnCache.delete(lec.pid);
+      } else {
+        await syncLog(db, uid, { ...base, from_qty: tnStock, to_qty: nuevo, ok: true, simulated: true, motivo: mlChange < 0 ? "venta en Mercado Libre" : "cancelación en Mercado Libre" });
+      }
+      tnStock = nuevo;
+    }
+  }
+  const actual = parseInt(item.stock_total) || 0;
+  const esperado = actual + stockChange;
+  const residual = tnStock - esperado;
+  if (residual !== 0) {
+    movs.push({
+      item_id: item.id, item_name: item.nombre, change: residual, old_stock: esperado, new_stock: tnStock,
+      source: "tiendanube", event: "ajuste en Tienda Nube",
+      nota: "Cambio hecho en Tienda Nube (carga, corrección o pedido todavía sin pagar)",
+      ts: new Date().toISOString(),
+    });
+  }
+  const cambio = tnStock !== actual || newProcessed.length || revertidosCambio || !item.tn_fuente_at;
+  if (cambio) {
+    await item.ref.update({
+      stock_total: tnStock,
+      stock_by_warehouse: sbwConTotal(item.stock_by_warehouse, tnStock),
+      ...(newProcessed.length ? { processed_orders: FieldValue.arrayUnion(...newProcessed) } : {}),
+      ...(revertidosCambio ? { revertidos } : {}),
+      tn_fuente_at: new Date().toISOString(),
+      last_sync_at: new Date().toISOString(),
+    });
+    for (const m of movs) await logMovement(db, uid, m);
+    if ((item.processed_orders || []).length + newProcessed.length > 9000) {
+      const allProcessed = Array.from(new Set([...(item.processed_orders || []), ...newProcessed])).slice(-8000);
+      await item.ref.update({ processed_orders: allProcessed }).catch(() => {});
+    }
+  }
+  // Copiar el número de TN a los otros canales (ML / Shopify). Se hace cuando
+  // cambió algo y, si no, una vez por hora para corregir un canal que quedó distinto.
+  const ultimoPush = Date.parse(item.tn_push_at || "") || 0;
+  if (cambio || Date.now() - ultimoPush > 3600000) {
+    const otros = { ...item, stock_total: tnStock, product_links: (item.product_links || []).filter(l => l.platform !== "tiendanube") };
+    try { await pushItemStock(db, uid, otros, stores, settings); } catch (_) {}
+    await item.ref.update({ tn_push_at: new Date().toISOString() }).catch(() => {});
+  }
+  return cambio ? "ok" : "sin_cambio";
 }
 
 // Descuenta del inventario central las ventas nuevas (TN / Shopify / ML) de
@@ -498,6 +615,18 @@ async function syncVentasCuerpo(db, uid) {
     const compartido = {};
     for (const it of linkedItems) for (const l of (it.product_links || [])) { if (l.product_id && !l.variant_id) compartido[l.product_id] = (compartido[l.product_id] || 0) + 1; }
 
+    // ── TIENDA NUBE MANDA (sync_fuente "tiendanube") ──
+    // El stock se carga en Tienda Nube. Por item vinculado a una variante de TN:
+    // las ventas (y cancelaciones) de ML se le descuentan (suman) a TN, después
+    // se LEE el stock de TN y el inventario central queda igual a ese número, y
+    // ese número se escribe en ML. Las ventas de TN ya las descuenta TN sola.
+    // La diferencia que no explican las ventas (una carga o corrección hecha en
+    // TN, o un pedido todavía sin pagar que TN ya reservó) queda en el historial
+    // como "ajuste en Tienda Nube".
+    const fuenteTN = settings.sync_fuente === "tiendanube" && (settings.sync_mode || "off") !== "off" && !!(tn?.accessToken && tn?.storeId);
+    const desdeTnMs = fuenteTN ? (Date.parse(settings.sync_fuente_desde || "") || 0) : 0;
+    const tnCache = new Map();
+
     // Procesar cada item con links y descontar
     let itemsUpdated = 0;
     let salesLogged = 0;
@@ -508,8 +637,15 @@ async function syncVentasCuerpo(db, uid) {
       const processed = new Set(item.processed_orders || []);
       // Baseline: el stock que fijaste a mano ya refleja las ventas de ANTES. Solo
       // las ventas posteriores al baseline descuentan (evita doble conteo).
-      const baselineMs = item.stock_baseline_at ? Date.parse(item.stock_baseline_at) : 0;
+      const tnLink = fuenteTN ? links.find(l => l.platform === "tiendanube" && l.sync !== false && l.product_id) : null;
+      // Con TN mandando, las ventas de antes de activarlo no se tocan (TN ya las tenía).
+      const baselineMs = Math.max(item.stock_baseline_at ? (Date.parse(item.stock_baseline_at) || 0) : 0, tnLink ? desdeTnMs : 0);
       let stockChange = 0;
+      let mlChange = 0; // parte de stockChange que viene de Mercado Libre
+      // Los movimientos se guardan recién cuando el item se actualiza: si la
+      // corrida se frena (tope, error de TN) no quedan en el historial y se
+      // vuelven a intentar la próxima vez sin duplicarse.
+      const movs = [];
       const newProcessed = [];
       const unidadesParaItem = (ord) => {
         let unitsForItem = 0;
@@ -554,7 +690,8 @@ async function syncVentasCuerpo(db, uid) {
         if (pedido <= 0) continue;
         const oldStock = (item.stock_total || 0) + stockChange;
         stockChange += pedido;
-        await logMovement(db, uid, {
+        if (rv.platform === "mercadolibre") mlChange += pedido;
+        movs.push({
           item_id: item.id, item_name: item.nombre,
           change: pedido, old_stock: oldStock, new_stock: oldStock + pedido,
           source: rv.platform, event: `${rv.motivo} ${rv.order_id}`,
@@ -582,7 +719,8 @@ async function syncVentasCuerpo(db, uid) {
           const oldStock = (item.stock_total || 0) + stockChange;
           stockChange -= unitsForItem;
           const newStock = oldStock - unitsForItem;
-          await logMovement(db, uid, {
+          if (ord.platform === "mercadolibre") mlChange -= unitsForItem;
+          movs.push({
             item_id: item.id, item_name: item.nombre,
             change: -unitsForItem,
             // El negativo se guarda TAL CUAL: es la deuda de mercadería con el
@@ -608,6 +746,12 @@ async function syncVentasCuerpo(db, uid) {
         console.warn(`[sync_sales] ${item.nombre||item.id}: descuento de ${Math.abs(stockChange)} u. en una corrida — se omite por seguridad (tope ${TOPE_SYNC}). Puede ser histórico reprocesado.`);
         omitidosPorTope.push({ item_id: item.id, nombre: item.nombre, unidades: Math.abs(stockChange) });
         continue;
+      }
+      if (tnLink) {
+        // Tienda Nube manda: aplicar ML a TN, leer TN y dejar el central igual.
+        const r = await tnFuenteItem({ db, uid, tn, tnCache, tnLink, item, mlChange, stockChange, movs, newProcessed, revertidos, revertidosCambio, mode: settings.sync_mode, stores, settings });
+        if (r === "fallback") { /* TN no controla stock de esa variante: sigue el camino de siempre */ }
+        else { if (r === "ok") itemsUpdated++; continue; }
       }
       if (stockChange !== 0) {
         // Sin clamp: si se vendió más de lo que había, stock_total queda NEGATIVO
@@ -639,6 +783,7 @@ async function syncVentasCuerpo(db, uid) {
           ...(revertidosCambio ? { revertidos } : {}),
           last_sync_at: new Date().toISOString(),
         });
+        for (const m of movs) await logMovement(db, uid, m);
         // Poda ocasional de processed_orders (tope 8000, la ÚNICA defensa contra
         // descontar dos veces): solo cuando se pasa de largo.
         if ((item.processed_orders || []).length + newProcessed.length > 9000) {
@@ -648,6 +793,15 @@ async function syncVentasCuerpo(db, uid) {
         itemsUpdated++;
         // Stock cruzado: propagar el nuevo stock a las plataformas (best-effort)
         try { await pushItemStock(db, uid, { ...item, stock_total: finalStock }, stores, settings); } catch (_) {}
+      } else if (newProcessed.length || revertidosCambio) {
+        // Ventas y devoluciones que se compensan (cambio neto 0): igual se
+        // marcan como procesadas para no volver a anotarlas en cada corrida.
+        await item.ref.update({
+          ...(newProcessed.length ? { processed_orders: FieldValue.arrayUnion(...newProcessed) } : {}),
+          ...(revertidosCambio ? { revertidos } : {}),
+          last_sync_at: new Date().toISOString(),
+        });
+        for (const m of movs) await logMovement(db, uid, m);
       } else if (newProcessed.length === 0 && !item.last_sync_at) {
         // primer sync sin ventas — solo marcamos timestamp
         await item.ref.update({ last_sync_at: new Date().toISOString() });
@@ -1669,6 +1823,13 @@ export default async function handler(req, res) {
       };
       if (body.sync_mode !== undefined) settings.sync_mode = ["off","simulacion","on"].includes(body.sync_mode) ? body.sync_mode : "off";
       if (body.sync_ml_separado !== undefined) settings.sync_ml_separado = !!body.sync_ml_separado;
+      if (body.sync_fuente !== undefined) {
+        const f = body.sync_fuente === "tiendanube" ? "tiendanube" : "central";
+        // Al pasar a "Tienda Nube manda" se marca desde cuándo: las ventas de ML
+        // anteriores ya estaban en el número de TN y no se le vuelven a descontar.
+        if (f !== settings.sync_fuente) settings.sync_fuente_desde = new Date().toISOString();
+        settings.sync_fuente = f;
+      }
       await db.collection("users").doc(uid).set({ inventory_settings: settings }, { merge: true });
       return res.json({ ok: true, settings });
     }
@@ -1752,7 +1913,7 @@ export default async function handler(req, res) {
       for (const d of snap.docs) {
         const m = d.data();
         if (!m.ts || new Date(m.ts) < sinceDate) continue;
-        const isSale = m.event === "venta" || (m.change < 0 && m.event !== "ajuste_manual" && m.event !== "ajuste");
+        const isSale = m.event === "venta" || (m.change < 0 && !/^ajuste/.test(String(m.event || "")));
         if (!isSale) continue;
         const day = diaAR(m.ts);
         const qty = Math.abs(m.change) || 0;

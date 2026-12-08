@@ -42898,6 +42898,7 @@ function AppStock({T, user, onHome, tab: tabProp, setTab: setTabProp}) {
   // Stock cruzado (Etapa 2): escribir stock central en TN/ML
   const [syncMode,setSyncMode]=useState("off"); // off | simulacion | on
   const [syncMlSep,setSyncMlSep]=useState(false);
+  const [syncFuente,setSyncFuente]=useState("central"); // central | tiendanube (dónde se carga el stock)
   const [syncPushing,setSyncPushing]=useState(false);
   const [syncResults,setSyncResults]=useState(null); // {resumen, results, mode}
   async function cambiarSyncMode(m){
@@ -43423,7 +43424,7 @@ function AppStock({T, user, onHome, tab: tabProp, setTab: setTabProp}) {
         setGlobalThreshold(s.alert_global || localGlobal || 14);
         setLeadTime(srvLT ? s.lead_times : (localLT||{}));
         if(s.notif&&(s.notif.email||s.notif.whatsapp)) setAlertNotif(s.notif);
-        setSyncMode(s.sync_mode||"off"); setSyncMlSep(!!s.sync_ml_separado);
+        setSyncMode(s.sync_mode||"off"); setSyncMlSep(!!s.sync_ml_separado); setSyncFuente(s.sync_fuente==="tiendanube"?"tiendanube":"central");
         if(s.hidden_products&&typeof s.hidden_products==="object"){ setHiddenProds(s.hidden_products); try{ localStorage.setItem(`growith_hidden_prods_${uid}`, JSON.stringify(s.hidden_products)); }catch(e){} }
         // Migración: el server no tiene config pero este navegador sí → subirla
         if(!srvCfg&&!srvLT&&!s.alert_global&&(localCfg||localGlobal||localLT)){
@@ -44640,7 +44641,7 @@ function AppStock({T, user, onHome, tab: tabProp, setTab: setTabProp}) {
             {/* ── TAB MOVIMIENTOS ── */}
             {tab==="movimientos"&&(()=>{
               // Traducción de eventos
-              const evtLabel=(ev,src)=>{if(!ev)return"—";const e=ev.toLowerCase();if(/^cancelacion/i.test(e))return"Cancelación";if(/^devolucion/i.test(e))return"Devolución";if(/sale|venta|orden|order/i.test(e))return"Venta";if(/manual|ajuste/i.test(e)||src==="manual")return"Ajuste manual";if(/creat|creac/i.test(e))return"Creación";if(/transfer/i.test(e))return"Transferencia";if(/import/i.test(e))return"Importación";if(/sync/i.test(e))return"Sincronización";return ev;};
+              const evtLabel=(ev,src)=>{if(!ev)return"—";const e=ev.toLowerCase();if(/^cancelacion/i.test(e))return"Cancelación";if(/^devolucion/i.test(e))return"Devolución";if(/sale|venta|orden|order/i.test(e))return"Venta";if(/tienda nube/i.test(e))return"Cambio en Tienda Nube";if(/manual|ajuste/i.test(e)||src==="manual")return"Ajuste manual";if(/creat|creac/i.test(e))return"Creación";if(/transfer/i.test(e))return"Transferencia";if(/import/i.test(e))return"Importación";if(/sync/i.test(e))return"Sincronización";return ev;};
               // Filtros locales sobre los movements ya cargados
               const filteredMov = movements.filter(m => {
                 if (movFilterSearch && !(m.item_name||"").toLowerCase().includes(movFilterSearch.toLowerCase()) && !(m.event||"").toLowerCase().includes(movFilterSearch.toLowerCase()) && !(m.order_id||"").toLowerCase().includes(movFilterSearch.toLowerCase())) return false;
@@ -45016,6 +45017,25 @@ function AppStock({T, user, onHome, tab: tabProp, setTab: setTabProp}) {
                     Manejar el stock de Mercado Libre por separado
                     <span style={{fontSize:10,color:T.textSm}}>(sus ventas no descuentan del inventario central y Growith nunca escribe en ML)</span>
                   </label>
+                  <div style={{fontSize:12,fontWeight:600,color:T.text,marginBottom:6}}>¿Dónde cargás el stock?</div>
+                  <div style={{display:"flex",background:T.surface,borderRadius:9,padding:3,gap:2,width:"fit-content",marginBottom:6}}>
+                    {[{v:"central",l:"En Growith"},{v:"tiendanube",l:"En Tienda Nube"}].map(o=>(
+                      <button key={o.v} onClick={async()=>{
+                        if(o.v===syncFuente) return;
+                        if(o.v==="tiendanube"&&!await appConfirm("Desde ahora el stock se carga en Tienda Nube.\n\nCada 5 minutos Growith lee el stock de cada variante en Tienda Nube, lo copia a Mercado Libre y le descuenta a Tienda Nube lo que se vende en Mercado Libre. Las ventas de Tienda Nube ya las descuenta Tienda Nube sola.\n\nEl stock de Growith va a quedar igual al de Tienda Nube.",{okLabel:"Cargar en Tienda Nube"})) return;
+                        setSyncFuente(o.v); pushSettings({sync_fuente:o.v});
+                        toast(o.v==="tiendanube"?"Listo: Tienda Nube manda el stock":"Listo: el stock se carga en Growith","success");
+                      }}
+                        style={{padding:"6px 16px",fontSize:12,fontWeight:600,border:"none",borderRadius:7,background:syncFuente===o.v?T.card:"transparent",color:syncFuente===o.v?T.text:T.textMd,cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif",boxShadow:syncFuente===o.v?"0 1px 3px rgba(0,0,0,0.15)":"none"}}>
+                        {o.l}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{fontSize:11,color:T.textSm,marginBottom:14,lineHeight:1.6}}>
+                    {syncFuente==="tiendanube"
+                      ? <>Cargás y corregís el stock <strong>en Tienda Nube</strong>. Cada 5 minutos Growith lo copia a Mercado Libre y descuenta en Tienda Nube las ventas de Mercado Libre. Solo para los productos vinculados a una variante de Tienda Nube que controla stock.{syncMode==="off"&&<strong style={{color:T.yellow}}> Prendé Simulación o Activado para que funcione.</strong>}</>
+                      : <>Cargás el stock en Growith (pestaña Inventario) y Growith lo escribe en todos los canales.</>}
+                  </div>
                   <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
                     <button onClick={sincronizarAhora} disabled={syncPushing||syncMode==="off"} style={{padding:"8px 16px",fontSize:12,fontWeight:700,border:"none",borderRadius:8,background:syncMode==="off"?T.surface:T.accentSolid,color:syncMode==="off"?T.textSm:"#fff",cursor:syncMode==="off"?"default":"pointer",fontFamily:"'Inter',system-ui,sans-serif"}}>
                       {syncPushing?<><Spinner size={12} color="#fff"/> Sincronizando…</>:(syncMode==="simulacion"?"Simular sincronización ahora":"Sincronizar ahora")}
