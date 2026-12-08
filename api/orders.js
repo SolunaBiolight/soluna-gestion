@@ -844,7 +844,13 @@ export default async function handler(req, res) {
             // usuario era el snapshot viejo con el cartel amarillo en cada
             // "Actualizar". Con 55s queda margen para responder algo útil.
             const r = await fetch(stockUrl.toString(), { headers: stockHeaders, signal: AbortSignal.timeout(55000) });
-            if (!r.ok) failMsg = `No se pudieron traer las ventas (HTTP ${r.status}). Reintentá en unos segundos.`;
+            if (!r.ok) {
+              // El motivo real que da /api/stock (conexión vencida, límite de la tienda, error de la plataforma).
+              let det = null; try { det = (await r.json())?.error || null; } catch (_) {}
+              failMsg = det ? (/^Error interno/.test(det) ? `No se pudieron traer las ventas: ${det.replace(/^Error interno:\s*/, "")}` : det)
+                : `No se pudieron traer las ventas (HTTP ${r.status}). Reintentá en unos segundos.`;
+              console.error(`[daily_metrics] ${uid} stock HTTP ${r.status}:`, det);
+            }
             else { jr = await r.json(); if (jr.error) { failMsg = `Ventas: ${jr.error}`; jr = null; } }
           } catch (e) {
             failMsg = (e?.name === "TimeoutError" || e?.name === "AbortError")

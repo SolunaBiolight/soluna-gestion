@@ -1057,6 +1057,19 @@ export default async function handler(req, res) {
     console.error("[stock] error:",e.message, e.stack?.split("\n")[1]);
     // Los timeouts/aborts contra TN/ML son transitorios — mensaje humano, no "operation was aborted"
     const esTimeout = /abort|aborted|Tiempo agotado|timeout/i.test(e.message||"");
+    // Conexión vencida o revocada (8/dic/2026, cliente con "No se pudieron traer las ventas (HTTP 500)"): un 401/403
+    // de la tienda o de ML caía en "Error interno" sin decir qué hacer. Ahora dice qué conexión y cómo arreglarlo.
+    const m = String(e.message||"");
+    const fuente = /^TN /.test(m) ? "Tienda Nube" : /^Shopify /.test(m) ? "Shopify" : /^ML /.test(m) ? "Mercado Libre" : null;
+    if (fuente && /HTTP (401|403)\b/.test(m)) {
+      return res.status(409).json({ code: "conexion_vencida", fuente, error: `La conexión con ${fuente} venció o se quitó el permiso de Growith. Reconectala desde Configuración → Integraciones y volvé a cargar el Dashboard.` });
+    }
+    if (/HTTP 429/.test(m)) {
+      return res.status(503).json({ code: "rate_limit", fuente, error: `${fuente || "La tienda"} está limitando las consultas en este momento. Reintentá en uno o dos minutos.` });
+    }
+    if (fuente && /HTTP 5\d\d/.test(m)) {
+      return res.status(502).json({ code: "fuente_caida", fuente, error: `${fuente} está respondiendo con errores en este momento. Reintentá en unos minutos.` });
+    }
     return res.status(esTimeout?504:500).json({error: esTimeout
       ? "Tu tienda está respondiendo lento en este momento (pasa seguido con rangos largos). Reintentá en unos segundos — apenas cargue una vez, ese período queda cacheado y abre al instante."
       : `Error interno: ${e.message}`});
