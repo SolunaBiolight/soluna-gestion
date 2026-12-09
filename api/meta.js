@@ -2966,6 +2966,25 @@ Mínimo para ready:true = objetivo, presupuesto diario, país, URL de destino y 
     }
 
     // Ver un anuncio: vista previa de Meta (iframe) + link a la publicación en Facebook / Instagram.
+    // Anuncios rechazados por Meta (DISAPPROVED / WITH_ISSUES) en las cuentas pedidas, con el motivo.
+    if (action === "rechazados" && req.method === "GET") {
+      const cfg = await loadMetaAccount(db, uid, req.query.acc_id);
+      if (!cfg?.access_token) return res.status(400).json({ error: "Cuenta Meta sin token" });
+      const acts = String(req.query.ad_accounts || cfg.ad_account_id || "").split(",").filter(a => /^act_\d{5,25}$/.test(a)).slice(0, 25);
+      const ads = [], errores = [];
+      await Promise.all(acts.map(async act => {
+        try {
+          const r = await metaGet(`${act}/ads`, { fields: "id,name,effective_status,ad_review_feedback,campaign{name},adset{name},updated_time,creative{thumbnail_url,body}", limit: 200, filtering: JSON.stringify([{ field: "effective_status", operator: "IN", value: ["DISAPPROVED", "WITH_ISSUES"] }]) }, cfg.access_token, { sinReintento: true });
+          for (const a of r.data || []) {
+            const fb = a.ad_review_feedback?.global || {};
+            ads.push({ id: a.id, nombre: a.name, estado: a.effective_status, act, campana: a.campaign?.name || "", conjunto: a.adset?.name || "", fecha: a.updated_time || null, thumb: a.creative?.thumbnail_url || null, copy: a.creative?.body || "", motivos: Object.entries(fb).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`) });
+          }
+        } catch (e) { errores.push(`${act}: ${e.message}`); }
+      }));
+      ads.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+      return res.json({ ok: true, ads, errores });
+    }
+
     if (action === "ad_ver" && req.method === "GET") {
       const adId = String(req.query.ad_id || "");
       if (!/^\d{5,30}$/.test(adId)) return res.status(400).json({ error: "Falta el anuncio" });

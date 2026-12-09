@@ -19390,6 +19390,34 @@ function AppStripeRegistros({T,user}){
   </div>);
 }
 
+// Anuncios rechazados por Meta: lista plegable con motivo, para relanzarlos a mano.
+function MetaRechazados({T,metaApi,accId,acts}){
+  const [d,setD]=useState(null); const [abierto,setAbierto]=useState(false);
+  const clave=(acts||[]).join(",");
+  useEffect(()=>{ if(!accId) return; let vivo=true; setD(null);
+    metaApi("rechazados","GET",null,{acc_id:accId,...(clave?{ad_accounts:clave}:{})}).then(j=>{ if(vivo) setD(j); }).catch(e=>{ if(vivo) setD({error:e.message}); });
+    return ()=>{ vivo=false; }; /* eslint-disable-next-line */ },[accId,clave]);
+  const ads=d?.ads||[];
+  if(!ads.length) return null;
+  return (<div style={{background:T.card,border:`1px solid ${T.red}55`,borderRadius:12,padding:"10px 16px",marginBottom:12}}>
+    <button onClick={()=>setAbierto(a=>!a)} style={{background:"transparent",border:"none",cursor:"pointer",fontFamily:"inherit",color:T.red,fontWeight:700,fontSize:13,padding:0,display:"flex",alignItems:"center",gap:6,width:"100%"}}>
+      {abierto?"▾":"▸"} {ads.length} anuncio{ads.length===1?"":"s"} rechazado{ads.length===1?"":"s"} por Meta
+    </button>
+    {abierto&&<div style={{display:"flex",flexDirection:"column",gap:10,marginTop:10}}>
+      {ads.map(a=><div key={a.id} style={{display:"flex",gap:10,borderTop:`1px solid ${T.border}`,paddingTop:10}}>
+        {a.thumb&&<img src={a.thumb} alt="" style={{width:48,height:48,objectFit:"cover",borderRadius:8,flexShrink:0}}/>}
+        <div style={{flex:1,minWidth:0}}>
+          <div style={{fontSize:13,fontWeight:700,color:T.text}}>{a.nombre} <span style={{fontSize:10,fontWeight:600,color:T.red}}>{a.estado==="DISAPPROVED"?"Rechazado":"Con problemas"}</span></div>
+          <div style={{fontSize:11,color:T.textSm}}>{a.campana} › {a.conjunto}{a.fecha?` · ${new Date(a.fecha).toLocaleDateString("es-AR")}`:""}</div>
+          {a.motivos.map((m,i)=><div key={i} style={{fontSize:12,color:T.textMd,marginTop:3}}>{m}</div>)}
+          {a.copy&&<div style={{fontSize:11,color:T.textSm,marginTop:4,whiteSpace:"pre-wrap",maxHeight:60,overflow:"hidden"}}>{a.copy}</div>}
+          <MetaVerAnuncio T={T} adId={a.id} metaApi={metaApi} accId={accId}/>
+        </div>
+      </div>)}
+    </div>}
+  </div>);
+}
+
 // "Ver anuncio": mini ventana con la vista previa de Meta y botones a la publicación en Facebook / Instagram.
 function MetaVerAnuncio({T,adId,metaApi,accId}){
   const [d,setD]=useState(null); const [abierto,setAbierto]=useState(false);
@@ -38077,6 +38105,7 @@ function AppMetaAds({T, user, onHome, tab: tabProp, setTab: setTabProp}) {
               </div>
             ) : (
               <>
+                <MetaRechazados T={T} metaApi={metaApi} accId={activeAccId} acts={ctasElegidas.map(c=>c.id)}/>
                 {/* Breadcrumb de drill-down */}
                 {aDrill.length > 0 && (
                   <div style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:"10px 16px",marginBottom:12,display:"flex",alignItems:"center",gap:6,flexWrap:"wrap",fontSize:12}}>
