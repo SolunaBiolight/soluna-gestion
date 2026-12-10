@@ -461,7 +461,8 @@ async function stripeMovimientos(db, uid, cfg) {
           if (usd == null || fee == null) continue;
           mm[t.id] = { t: "disputa", usd: t.amount < 0 ? usd : -usd, fee: t.fee < 0 ? -fee : fee, at: new Date(t.created * 1000).toISOString() };
         }
-        d[ch[chId]] = { id: dp.id, st: dp.status || "", motivo: dp.reason || "" };
+        // Un cobro puede tener 2 disputas (ej. Affirm: ganó una y perdió otra): la perdida manda.
+        if (d[ch[chId]]?.st !== "lost" || dp.status === "lost") d[ch[chId]] = { id: dp.id, st: dp.status || "", motivo: dp.reason || "" };
       }
       if (!j.has_more || !j.data?.length) break;
       durl = durl.replace(/&starting_after=[^&]*/, "") + `&starting_after=${j.data[j.data.length - 1].id}`;
