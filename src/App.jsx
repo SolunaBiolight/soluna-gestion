@@ -38477,7 +38477,7 @@ function AppMetaAds({T, user, onHome, tab: tabProp, setTab: setTabProp}) {
                               <span style={{flex:1}}/>
                                 <span style={{fontSize:12,color:T.textMd}}>Gasto <b style={{color:T.text}}>{cur}{fmt(t.spend)}</b></span>
                                 <span style={{fontSize:12,color:T.textMd}}>Compras <b style={{color:T.text}}>{t.n}</b></span>
-                                <span style={{fontSize:12,color:T.textMd}}>ROAS <b style={{color:aRoasBe>0&&t.spend?(t.roas>=aRoasBe?T.green:T.red):T.text}}>{fmt(t.roas)}</b></span>
+                                <span style={{fontSize:12,color:T.textMd}}>ROAS <b style={{color:aRoasBe>0&&t.spend?(t.roas>=aRoasBe?T.green:T.red):T.text}}>{t.spend?fmt(t.roas):"—"}</b></span>
                                 {separar && <button onClick={()=>setCtaOcultas([...ctaOcultas,k])} title="Ocultar esta cuenta" style={{background:"transparent",border:"none",color:T.textSm,cursor:"pointer",padding:2,lineHeight:0}}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10 10 0 0112 20C5 20 1 12 1 12a18 18 0 015.06-5.94M9.9 4.24A9 9 0 0112 4c7 0 11 8 11 8a18 18 0 01-2.16 3.19M1 1l22 22"/></svg></button>}
                             </div>
                             {cargandoCta ? (

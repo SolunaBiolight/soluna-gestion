@@ -1110,7 +1110,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
     if (madre) moverA(v, madre.campKey, madre.ad || "sin anuncio (UTM perdida)", "upsell");
   }
   for (const [ck, v] of Object.entries(ventasCamp)) {
-    const c = campanas[ck] || (campanas[ck] = { key: ck, id: esIdMeta(ck) ? ck : null, nombre: ck === "SIN_CAMPANA" ? "Sin campaña (venta sin UTM que cruce)" : esIdMeta(ck) ? `${idxUtm?.c?.[ck] || `Campaña ${ck}`} (${idxUtm?.c?.[ck] !== undefined || idxUtm?.cc?.[ck] ? "sin gasto en el período: apagada o sin entrega" : "sin gasto leído: cuenta no elegida en Meta → Configuración"})` : ck, tienda: null, gasto: 0 });
+    const c = campanas[ck] || (campanas[ck] = { key: ck, id: esIdMeta(ck) ? ck : null, nombre: ck === "SIN_CAMPANA" ? "Sin campaña (venta sin UTM que cruce)" : esIdMeta(ck) ? `${idxUtm?.c?.[ck] || `Campaña ${ck}`} (${idxUtm?.c?.[ck] !== undefined || idxUtm?.cc?.[ck] ? "sin gasto en el período: apagada o sin entrega" : "sin gasto reportado por Meta todavía, o cuenta no elegida en Meta → Configuración"})` : ck, tienda: null, gasto: 0 });
     c.ventas = v.ventas; c.n = v.n; c.comisiones = v.comisiones;
     c.anuncios = Object.values(v.anuncios).sort((a, b) => b.ventas - a.ventas);
   }
