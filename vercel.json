@@ -49,7 +49,7 @@
       "maxDuration": 60
     },
     "api/impultienda.js": {
-      "maxDuration": 30
+      "maxDuration": 120
     }
   },
   "rewrites": [
