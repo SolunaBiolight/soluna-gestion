@@ -62,13 +62,17 @@ function splitMultipart(body, boundary) {
 // Logica: font grande + 1 col → font grande + 2 cols → font grande + 3 cols
 //         → font medio + 1 col → ... → font minimo + 3 cols
 // Garantia: TODOS los SKUs entran siempre, achicamos font solo como ultimo recurso
-function calcLayout(skuLines, zoneW, zoneH, maxFontSize = 6.5, minFontSize = 4.0) {
+// `k` = escala de la página contra la medida original de 196x298 pt (16/dic/2026: si
+// Andreani entrega el rótulo más grande, la letra crece en la misma proporción;
+// antes quedaba fija en 6,5 pt y en la impresora salía chiquita).
+function calcLayout(skuLines, zoneW, zoneH, k = 1) {
+  const maxFontSize = 6.5 * k, minFontSize = 4.0 * k;
   const MAX_COLS = 3;
 
   // Iterar: para cada font (grande → chico), probar 1, 2, 3 columnas
   // Así priorizamos mantener el font y agregamos columnas antes de achicar
-  for (let fs = maxFontSize; fs >= minFontSize; fs -= 0.25) {
-    const lh = fs + 1.5;
+  for (let fs = maxFontSize; fs >= minFontSize - 1e-9; fs -= 0.25 * k) {
+    const lh = fs + 1.5 * k;
     const rowsPerCol = Math.floor(zoneH / lh);
     if (rowsPerCol < 1) continue;
 
@@ -88,7 +92,7 @@ function calcLayout(skuLines, zoneW, zoneH, maxFontSize = 6.5, minFontSize = 4.0
   // Fallback absoluto: si nada funciona, usar font minimo + columnas necesarias
   // y truncar strings para que entren (preferimos texto cortado a texto faltante)
   const fs = minFontSize;
-  const lh = fs + 1.5;
+  const lh = fs + 1.5 * k;
   const rowsPerCol = Math.max(1, Math.floor(zoneH / lh));
   const colsNeeded = Math.ceil(skuLines.length / rowsPerCol);
   const cols = Math.min(MAX_COLS, Math.max(1, colsNeeded));
@@ -169,7 +173,8 @@ export default async function handler(req, res) {
       const zoneW = (W * ZONE_X_END_RATIO) - zoneXStart;
 
       // Calcular layout óptimo automáticamente
-      const layout = calcLayout(skuLines, zoneW, zoneH);
+      const layout = calcLayout(skuLines, zoneW, zoneH, Math.max(1, Math.min(sx, sy)));
+      console.log(`[process-sku] pagina ${pageNum}: ${Math.round(W)}x${Math.round(H)} pt, letra ${layout.fontSize.toFixed(1)}`);
 
       // Distribuir y escribir SKUs
       let lineIdx = 0;
