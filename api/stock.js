@@ -577,7 +577,7 @@ function normTN(p, salesMap, days) {
   const tU=variants.reduce((a,v)=>a+v.units_sold,0);
   const tR=variants.reduce((a,v)=>a+v.revenue,0);
   const mD=variants.map(v=>v.days_left).filter(d=>d!==null).reduce((a,b)=>Math.min(a,b),Infinity);
-  return {id:String(p.id),last_sale:variants.map(v=>v.last_sale).filter(Boolean).sort().pop()||null,nombre:p.name?.es||Object.values(p.name||{})[0]||"Sin nombre",imagen:p.images?.[0]?.src||null,variants,stock_total:tS,units_sold:tU,revenue:tR,days_left:mD===Infinity?null:mD,platform:"tiendanube"};
+  return {id:String(p.id),last_sale:variants.map(v=>v.last_sale).filter(Boolean).sort().pop()||null,nombre:p.name?.es||Object.values(p.name||{})[0]||"Sin nombre",handle:(typeof p.handle==="object"?(p.handle?.es||Object.values(p.handle||{})[0]):p.handle)||null,imagen:p.images?.[0]?.src||null,variants,stock_total:tS,units_sold:tU,revenue:tR,days_left:mD===Infinity?null:mD,platform:"tiendanube"};
 }
 
 function normSH(p, salesMap, days) {
@@ -591,7 +591,7 @@ function normSH(p, salesMap, days) {
   const tU=variants.reduce((a,v)=>a+v.units_sold,0);
   const tR=variants.reduce((a,v)=>a+v.revenue,0);
   const mD=variants.map(v=>v.days_left).filter(d=>d!==null).reduce((a,b)=>Math.min(a,b),Infinity);
-  return {id:String(p.id),last_sale:variants.map(v=>v.last_sale).filter(Boolean).sort().pop()||null,nombre:p.title||"Sin nombre",imagen:p.image?.src||null,variants,stock_total:tS,units_sold:tU,revenue:tR,days_left:mD===Infinity?null:mD,platform:"shopify"};
+  return {id:String(p.id),last_sale:variants.map(v=>v.last_sale).filter(Boolean).sort().pop()||null,nombre:p.title||"Sin nombre",handle:p.handle||null,imagen:p.image?.src||null,variants,stock_total:tS,units_sold:tU,revenue:tR,days_left:mD===Infinity?null:mD,platform:"shopify"};
 }
 
 function buildResponse(platform, products, analytics, days) {

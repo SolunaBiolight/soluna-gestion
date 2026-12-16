@@ -47122,8 +47122,14 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                 <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:vis.productos!==false?12:0,flexWrap:"wrap"}}>
                   <span style={{width:8,height:8,borderRadius:"50%",background:T.orange,flexShrink:0}}/>
                   <span style={{fontSize:15,fontWeight:800,color:T.text,letterSpacing:-0.3}}>Rentabilidad por producto</span>
-                  <span style={{fontSize:11,fontWeight:600,color:T.textSm}}>· tocá un producto para ver su día a día · Ad Spend prorrateado por facturación de cada día</span>
+                  <span style={{fontSize:11,fontWeight:600,color:T.textSm}}>· tocá un producto para ver su día a día · {rendData?.adsAtrib?.porAnuncio?"Ad Spend de Meta por anuncio: cada uno va al producto de su link o de su campaña; el resto se reparte entre los productos sin anuncios propios":"Ad Spend repartido por facturación de cada día"}</span>
                   {perdida.length>0 && <DSBadge T={T} color={T.red} size="sm">{perdida.length} a pérdida</DSBadge>}
+                  {rendData?.adsAtrib?.porAnuncio&&((rendData.adsAtrib.sinVentas||[]).length>0||(rendData.adsAtrib.sinAsignar||[]).length>0)&&(
+                    <div style={{flexBasis:"100%",fontSize:11,color:T.textSm,lineHeight:1.5}}>
+                      {(rendData.adsAtrib.sinVentas||[]).map(x=><div key={x.pid}>{x.nombre}: {fmtM(x.adSpend)} de pauta y sin ventas en el período.</div>)}
+                      {(rendData.adsAtrib.sinAsignar||[]).length>0&&<div title={rendData.adsAtrib.sinAsignar.map(c=>`${c.campana}: ${fmtM(c.monto)}`).join("\n")}>Repartido entre los productos sin anuncios propios ({fmtM(rendData.adsAtrib.repartido||0)}): campañas cuyo link no es de un producto y cuyo nombre no nombra uno, como {rendData.adsAtrib.sinAsignar.slice(0,3).map(c=>c.campana).join(", ")}.</div>}
+                    </div>
+                  )}
                   <span style={{marginLeft:"auto",display:"inline-flex",gap:6,alignItems:"center",flexWrap:"wrap"}}>
                     <button onClick={()=>setProdCmpOn(v=>!v)} style={{background:prodCmpOn?T.accentSolid:"transparent",border:`1px solid ${prodCmpOn?T.accentSolid:T.border}`,borderRadius:8,color:prodCmpOn?"#fff":T.textMd,fontSize:11,fontWeight:600,cursor:"pointer",padding:"4px 10px",fontFamily:"'Inter',system-ui,sans-serif"}}>{prodCmpOn?`Comparando ${prodCmp.size}`:"Comparar"}</button>
                     {prodCmpOn&&(
@@ -47171,7 +47177,7 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.blue}}>{fmtM(p.revenue)}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.red}}>{fmtM(p.cogs)}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.textMd}} title="Comisiones + impuestos + envío">{fmtM((p.comisiones||0)+(p.impuestos||0)+(p.envio||0))}</td>
-                              <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.orange}}>{p.adSpend!=null?fmtM(p.adSpend):"—"}</td>
+                              <td title={p.adsDirecto>0||p.adsRepartido>0?`De sus anuncios: ${fmtM(p.adsDirecto||0)} · Repartido de anuncios generales: ${fmtM(p.adsRepartido||0)}`:undefined} style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.orange}}>{p.adSpend!=null?fmtM(p.adSpend):"—"}{p.adsDirecto>0&&<div style={{fontSize:10,color:T.textSm,fontWeight:500}}>{p.adsRepartido>0.5?`${fmtM(p.adsDirecto)} propio`:"de sus anuncios"}</div>}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",fontWeight:700,color:pn>0?T.green:pn<0?T.red:T.textMd}}>{fmtM(pn)}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.textMd}}>{p.cpa!=null&&p.orders>0?fmtM(p.cpa):"—"}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:(p.revenue>0?pn/p.revenue:0)>=0.1?T.green:(p.revenue>0?pn/p.revenue:0)>=0?T.yellow:T.red}}>{fmtPct(p.revenue>0?pn/p.revenue:0)}</td>

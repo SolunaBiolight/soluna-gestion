@@ -94,6 +94,71 @@ async function fetchMetaDailySpend(cfg, since, until, errRef) {
   }
 }
 
+// ── Gasto de Meta por ANUNCIO, día por día (16/dic/2026) ──
+// Para "Rentabilidad por producto": cada anuncio se asigna al producto de la
+// tienda al que lleva su link (o, si el link no es de un producto, al que nombra
+// la campaña). Devuelve [{f, id, camp, set, ad, spend}] en la moneda de la cuenta.
+async function fetchMetaAdsDia(token, accId, since, until) {
+  const out = [];
+  let params = { level: "ad", fields: "ad_id,ad_name,adset_name,campaign_name,spend", "time_range[since]": since, "time_range[until]": until, time_increment: "1", limit: "500" };
+  let path = `${accId}/insights`;
+  for (let pag = 0; pag < 10; pag++) {
+    const j = await metaGet(path, params, token);
+    for (const r of (j.data || [])) { const sp = parseFloat(r.spend) || 0; if (sp > 0 && r.date_start) out.push({ f: r.date_start, id: String(r.ad_id), camp: r.campaign_name || "", set: r.adset_name || "", ad: r.ad_name || "", spend: sp }); }
+    const after = j.paging?.cursors?.after;
+    if (!j.paging?.next || !after) break;
+    params = { ...params, after };
+  }
+  return out;
+}
+// Links de destino de cada anuncio (creativo). Se cachean 7 días por anuncio.
+function linksDeCreativo(c) {
+  const u = new Set(); const add = x => { if (x && typeof x === "string" && /^https?:/i.test(x)) u.add(x); };
+  if (!c) return [];
+  add(c.link_url); add(c.object_url); add(c.template_url);
+  const os = c.object_story_spec || {};
+  const ld = os.link_data || {}; add(ld.link); add(ld.call_to_action?.value?.link); (ld.child_attachments || []).forEach(ch => { add(ch.link); add(ch.call_to_action?.value?.link); });
+  add(os.video_data?.call_to_action?.value?.link); add(os.template_data?.link); add(os.photo_data?.url);
+  (c.asset_feed_spec?.link_urls || []).forEach(l => { add(l.website_url); add(l.display_url); });
+  return [...u].slice(0, 12);
+}
+async function metaDestinos(token, ids, cache) {
+  const faltan = ids.filter(id => !(cache[id] && Date.now() - (cache[id].ts || 0) < 7 * 86400000));
+  let cambio = false;
+  for (let i = 0; i < faltan.length && i < 400; i += 50) {
+    const lote = faltan.slice(i, i + 50);
+    try {
+      const j = await metaGet("", { ids: lote.join(","), fields: "creative{object_story_spec,asset_feed_spec,link_url,object_url,template_url}" }, token);
+      for (const id of lote) { cache[id] = { u: linksDeCreativo(j?.[id]?.creative), ts: Date.now() }; cambio = true; }
+    } catch (e) { console.warn("[meta destinos]", e?.message || e); break; }
+  }
+  return cambio;
+}
+// Regla pura de asignación (tests: scripts/ads_producto_test.cjs).
+// productos: [{pid, handle, nombre}] · ad: {urls, camp, set, ad} → pid | null
+const nrmTxt = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const slugDe = t => nrmTxt(t).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+export function asignarAnuncio(ad, productos) {
+  // 1) Link a la página de un producto: /productos/<handle> (Tienda Nube) o /products/<handle> (Shopify).
+  for (const url of (ad.urls || [])) {
+    let path = ""; try { path = decodeURIComponent(new URL(url).pathname); } catch (_) { continue; }
+    const m = path.match(/\/(?:productos?|products?)\/([^/?#]+)/i);
+    if (!m) continue;
+    const h = slugDe(m[1]);
+    const p = productos.find(x => (x.handle && slugDe(x.handle) === h) || slugDe(x.nombre) === h);
+    if (p) return { pid: p.pid, por: "link" };
+  }
+  // 2) El nombre de la campaña / conjunto / anuncio nombra UN solo producto
+  //    (una palabra de su nombre que no está en ningún otro producto, 4+ letras).
+  const txt = " " + nrmTxt([ad.camp, ad.set, ad.ad].join(" ")).replace(/[^a-z0-9]+/g, " ") + " ";
+  const palabras = productos.map(x => new Set(nrmTxt(x.nombre).split(/[^a-z0-9]+/).filter(w => w.length >= 4)));
+  const cuenta = {}; palabras.forEach(set => set.forEach(w => { cuenta[w] = (cuenta[w] || 0) + 1; }));
+  const hits = new Set();
+  productos.forEach((x, i) => { for (const w of palabras[i]) if (cuenta[w] === 1 && txt.includes(" " + w + " ")) { hits.add(x.pid); break; } });
+  if (hits.size === 1) return { pid: [...hits][0], por: "nombre" };
+  return null;
+}
+
 // ── Cotización histórica del dólar, día por día ─────────────────────────
 // El Ad Spend de Meta se factura en USD (habitualmente al tipo cripto) y se
 // trae día por día — convertirlo con UNA sola cotización actual distorsiona
@@ -771,6 +836,8 @@ export default async function handler(req, res) {
         "metap:1",
         // 20/nov/2026: gasto de Meta por cuenta publicitaria en el desglose
         "metacta:1",
+        // 16/dic/2026: pauta de Meta por producto asignada anuncio por anuncio (link / nombre de campaña)
+        "adsp:1",
         // 3/nov/2026: Shopify reparte la venta por lo cobrado en cada línea (2x1 de un producto)
         ...(stores.some(s => s.type === "shopify") ? ["lpv:1"] : []),
         // 26/oct/2026: el fulfillment propio ya no se suma a las ventas de ML Full (solo invalida a quien lo usa)
@@ -1142,6 +1209,7 @@ export default async function handler(req, res) {
         }
         return out;
       }
+      let metaAdsCurr = [], metaAdsOk = true, metaAdsErr = null; // gasto de Meta por anuncio del período actual (en ARS)
       async function fetchMetaAll(s, u, eRef, bdCollect) {
         if (demoMode) return metaDemo(s, u, bdCollect);
         if (!metaAccounts.length) return {};
@@ -1169,7 +1237,10 @@ export default async function handler(req, res) {
         dolarAdsHistDias = histMap ? histMap.size : -1;
         const fxMeta = accounts.some(a => a.currency && !["ARS", "USD"].includes(String(a.currency).toUpperCase())) ? await fxPorUsd() : null;
         const arr = await Promise.all(accounts.map(async a => {
+          // Solo el período actual (bdCollect): gasto por anuncio para asignarlo a productos.
+          const adsProm = bdCollect ? Promise.race([fetchMetaAdsDia(token, a.id, s, u), new Promise((_, rej) => setTimeout(() => rej(new Error("tiempo")), 15000))]).catch(e => { metaAdsErr = String(e?.message || e).slice(0, 160); return null; }) : null;
           const bd = await fetchMetaDailySpend({ access_token: token, ad_account_id: a.id, nombre: a.nombre }, s, u, eRef);
+          const origDia = {}; for (const [f, v] of Object.entries(bd)) origDia[f] = v.spend || 0;
           // Cuenta activada después (margenesMetaAdDesde): se ignora el gasto anterior a la activación.
           { const dsd = metaDesde[String(a.id).replace(/^act_/,"")]; if (dsd) for (const f of Object.keys(bd)) if (f < dsd) delete bd[f]; }
           const curCode = String(a.currency || "ARS").toUpperCase();
@@ -1213,6 +1284,11 @@ export default async function handler(req, res) {
           const accFee = metaFeeFor(a.id);
           if (accFee) for (const v of Object.values(bd)) { const add=(v.spend||0)*accFee; if(bdCollect) bdCollect.feeMonto += add; v.spend=(v.spend||0)+add; }
           // Gasto por cuenta publicitaria (para el desglose del Dashboard): original en su moneda y lo que suma en ARS con fee.
+          if (adsProm) {
+            const ads = await adsProm;
+            if (ads) for (const r of ads) { const o = origDia[r.f], v = bd[r.f]; if (!(o > 0) || !v) continue; metaAdsCurr.push({ ...r, ars: r.spend * (v.spend || 0) / o }); }
+            else metaAdsOk = false;
+          }
           if (bdCollect) bdCollect.porCuenta.push({ id: a.id, nombre: a.nombre || a.id, moneda: curCode, orig: +origCuenta.toFixed(2), ars: +Object.values(bd).reduce((t, v) => t + (v.spend || 0), 0).toFixed(2), feePct: +(accFee * 100).toFixed(2) });
           return bd;
         }));
@@ -2523,20 +2599,77 @@ export default async function handler(req, res) {
       // según la participación del producto en la facturación de ese día —
       // etiquetado como prorrateo en el front. Da profit neto y CPA por
       // producto y por día; la serie diaria se manda solo para los 60 primeros.
+      // 16/dic/2026: el gasto de Meta se asigna primero ANUNCIO POR ANUNCIO al producto
+      // al que lleva su link (o al que nombra la campaña) — Soluna: un producto nuevo
+      // con $140 de pauta mostraba $634.000 porque se llevaba parte de la pauta de los
+      // anteojos. Lo que no se puede asignar (home, catálogo, colecciones, posts sin
+      // link) se reparte como antes, pero SOLO entre los productos sin anuncios propios.
+      let adsAtrib = null;
       {
         const adsDia = {}; for (const r of rows) if (r.Fecha) adsDia[r.Fecha] = Number(r["Ad Spend"])||0;
-        const revDia = {}; for (const p of byProduct) for (const [f,d] of Object.entries(p.dias||{})) revDia[f] = (revDia[f]||0) + d.rev;
+        // Producto de la tienda (pid) de cada fila de byProduct (key = sku o variant id).
+        const pidDeKey = {}, prods = [];
+        for (const p of (curr.raw?.products||[])) { prods.push({ pid: String(p.id), handle: p.handle || null, nombre: p.nombre || "" }); for (const v of (p.variants||[])) { pidDeKey[v.sku || String(v.id)] = String(p.id); pidDeKey[String(v.id)] = String(p.id); } }
+        const directoDia = {}; // pid -> {fecha: ars}
+        const directoTot = {}, sinAsignar = {};
+        let directo = 0;
+        if (!demoMode && metaAdsOk && metaAdsCurr.length && prods.length) {
+          let destCache = {};
+          const destRef = db.collection("users").doc(uid).collection("margenes_meta").doc("meta_ad_dest");
+          try { const sn = await destRef.get(); if (sn.exists) destCache = JSON.parse(sn.data().j || "{}") || {}; } catch (_) {}
+          const ids = [...new Set(metaAdsCurr.map(r => r.id))];
+          const tok = metaAccounts[0]?.access_token;
+          if (tok && !sinTiempo()) { const cambio = await metaDestinos(tok, ids, destCache); if (cambio) { const vivos = new Set(ids); const ent = Object.entries(destCache); const guardar = ent.length > 3000 ? Object.fromEntries(ent.filter(([k]) => vivos.has(k))) : destCache; try { await destRef.set({ j: JSON.stringify(guardar), at: Date.now() }); } catch (_) {} } }
+          const memo = {};
+          for (const r of metaAdsCurr) {
+            const k = r.id + "|" + r.camp + "|" + r.set;
+            const asig = memo[k] !== undefined ? memo[k] : (memo[k] = asignarAnuncio({ urls: destCache[r.id]?.u || [], camp: r.camp, set: r.set, ad: r.ad }, prods));
+            if (asig) { const m = directoDia[asig.pid] || (directoDia[asig.pid] = {}); m[r.f] = (m[r.f]||0) + r.ars; directoTot[asig.pid] = (directoTot[asig.pid]||0) + r.ars; directo += r.ars; }
+            else { const c = r.camp || "(sin nombre)"; sinAsignar[c] = (sinAsignar[c]||0) + r.ars; }
+          }
+        }
+        // Gasto directo por día de cada pid, repartido entre SUS variantes por facturación del día
+        // (si el producto no vendió ese día, a la variante con más facturación del período).
+        const filasDe = {}; byProduct.forEach(p => { const pid = pidDeKey[p.key]; if (pid) (filasDe[pid] = filasDe[pid] || []).push(p); });
+        const conPropios = new Set(Object.keys(directoTot));
+        const sinFila = [];
+        for (const [pid, porDia] of Object.entries(directoDia)) {
+          const filas = filasDe[pid];
+          if (!filas || !filas.length) { const pr = prods.find(x => x.pid === pid); sinFila.push({ pid, nombre: pr?.nombre || pid, adSpend: +(directoTot[pid]||0).toFixed(2) }); continue; }
+          for (const [f, monto] of Object.entries(porDia)) {
+            const revF = filas.reduce((t, p) => t + (p.dias?.[f]?.rev || 0), 0);
+            filas.forEach((p, j) => { const sh = revF > 0 ? (p.dias?.[f]?.rev || 0) / revF : (j === 0 ? 1 : 0); if (!sh) return; p._adsDir = (p._adsDir || {}); p._adsDir[f] = (p._adsDir[f]||0) + monto * sh; });
+          }
+        }
+        // Lo que queda de cada día se reparte por facturación entre los productos SIN anuncios propios.
+        const directoPorDia = {}; for (const porDia of Object.values(directoDia)) for (const [f, m] of Object.entries(porDia)) directoPorDia[f] = (directoPorDia[f]||0) + m;
+        const esPropio = p => conPropios.has(pidDeKey[p.key]);
+        const revDia = {}; for (const p of byProduct) if (!esPropio(p)) for (const [f,d] of Object.entries(p.dias||{})) revDia[f] = (revDia[f]||0) + d.rev;
+        let repartido = 0;
         byProduct.forEach((p, i) => {
-          let ads = 0;
-          for (const [f,d] of Object.entries(p.dias||{})) {
-            const a = revDia[f] > 0 ? (adsDia[f]||0) * d.rev / revDia[f] : 0;
-            ads += a;
+          let ads = 0, dir = 0;
+          const fechas = new Set([...Object.keys(p.dias||{}), ...Object.keys(p._adsDir||{})]);
+          for (const f of fechas) {
+            const d = p.dias[f] || (p.dias[f] = { u:0, o:0, rev:0, cogs:0, imp:0, com:0, env:0 });
+            const resto = Math.max(0, (adsDia[f]||0) - (directoPorDia[f]||0));
+            const rep = !esPropio(p) && revDia[f] > 0 ? resto * d.rev / revDia[f] : 0;
+            const di = p._adsDir?.[f] || 0;
+            const a = rep + di; ads += a; dir += di; repartido += rep;
             d.ads = +a.toFixed(2); d.prof = +(d.rev - d.cogs - d.imp - d.com - d.env - a).toFixed(2);
             d.rev = +d.rev.toFixed(2); d.cogs = +d.cogs.toFixed(2); d.imp = +d.imp.toFixed(2); d.com = +d.com.toFixed(2); d.env = +d.env.toFixed(2);
           }
-          p.adSpend = +ads.toFixed(2); p.profitNeto = +(p.profit - ads).toFixed(2); p.cpa = p.orders > 0 ? +(ads/p.orders).toFixed(2) : 0;
+          delete p._adsDir;
+          p.adSpend = +ads.toFixed(2); p.adsDirecto = +dir.toFixed(2); p.adsRepartido = +(ads - dir).toFixed(2);
+          p.profitNeto = +(p.profit - ads).toFixed(2); p.cpa = p.orders > 0 ? +(ads/p.orders).toFixed(2) : 0;
           if (i >= 60) delete p.dias;
         });
+        adsAtrib = {
+          porAnuncio: metaAdsOk && metaAdsCurr.length > 0,
+          error: metaAdsOk ? null : metaAdsErr,
+          directo: +directo.toFixed(2), repartido: +repartido.toFixed(2),
+          sinAsignar: Object.entries(sinAsignar).sort((a,b)=>b[1]-a[1]).slice(0, 8).map(([c, m]) => ({ campana: c, monto: +m.toFixed(2) })),
+          sinVentas: sinFila, // productos con anuncios propios y sin ventas en el período (su pauta no tiene fila)
+        };
       }
 
       // ── Clientes nuevos vs recurrentes ──
@@ -2675,7 +2808,7 @@ export default async function handler(req, res) {
       } catch (e) { console.warn("[daily_metrics] recompra:", e.message); }
       _ms.detalles = Date.now() - _tEnr;
       console.log(`[daily_metrics] ${uid} ${cacheKey} ms`, JSON.stringify(_ms), enrParcial ? "detalles parciales" : "");
-      const responseBody = { engineV: 6, fp, _ms, enrParcial, rows, recompra, prevRows, totals, prevTotals, prevTotalsHora, prevHasta, byDow, byChannel, byChannelDaily, sales, byProduct, byProductAdsModo: "prorrateo_revenue_diario", clientes, facturacionBreakdown, adSpendBreakdown,
+      const responseBody = { engineV: 6, fp, _ms, enrParcial, rows, recompra, prevRows, totals, prevTotals, prevTotalsHora, prevHasta, byDow, byChannel, byChannelDaily, sales, byProduct, byProductAdsModo: adsAtrib?.porAnuncio ? "por_anuncio" : "prorrateo_revenue_diario", adsAtrib, clientes, facturacionBreakdown, adSpendBreakdown,
         cashflow: { ...(mpCommCurr.cashflow||{}), financingFee: mpCommCurr.financingFee||0, retenciones: mpCommCurr.retenciones||0 },
         // Percepciones/retenciones de ML del período: total leído de los pagos, si se
         // descuentan (opt-in) y cuántas órdenes del período tienen el dato.
