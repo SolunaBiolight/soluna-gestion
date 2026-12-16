@@ -1,5 +1,5 @@
 import { initializeApp, cert, getApps } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { createHash } from "crypto";
 import { getValidMLToken } from "./integrations.js";
 import { gadsCreds } from "./google-ads.js";
@@ -402,6 +402,43 @@ export function soloDocumento(v) {
   return d.length >= 7 && d.length <= 11 ? d : "";
 }
 
+// ── Cachés por venta del Dashboard fuera del doc del usuario ──
+// users/{uid}/margenes_meta/{tn_fees|mp_fees|mp_refs} = { j: "<JSON>", at }.
+// Como texto ocupan UNA entrada de índice (un mapa indexa cada subcampo y con
+// miles de ventas el doc del usuario pasaba el límite de 40.000 de Firestore).
+const CACHES_MARGENES = { tn_fees: "margenesTnFees", mp_fees: "margenesMpFees", mp_refs: "margenesMpRefs" };
+const esMapa = v => v && typeof v === "object" && !Array.isArray(v);
+async function guardarCacheMargenes(db, uid, k, obj) {
+  try { await db.collection("users").doc(uid).collection("margenes_meta").doc(k).set({ j: JSON.stringify(obj || {}), at: Date.now() }); return true; }
+  catch (e) { console.warn(`[margenes_meta] ${uid} ${k}:`, e?.message || e); return false; }
+}
+async function cachesMargenes(db, uid, userData) {
+  const out = { tn_fees: {}, mp_fees: {}, mp_refs: {} };
+  const col = db.collection("users").doc(uid).collection("margenes_meta");
+  try {
+    const snaps = await db.getAll(...Object.keys(out).map(k => col.doc(k)));
+    snaps.forEach((s, i) => { const k = Object.keys(out)[i]; if (s.exists) { try { const o = JSON.parse(s.data().j || "{}"); if (esMapa(o)) out[k] = o; } catch (_) {} } });
+  } catch (_) {}
+  // Mudanza de los mapas viejos del doc del usuario.
+  const viejos = Object.entries(CACHES_MARGENES).filter(([, campo]) => esMapa(userData[campo]));
+  if (viejos.length) {
+    let ok = true;
+    for (const [k, campo] of viejos) {
+      out[k] = { ...userData[campo], ...out[k] };
+      let obj = out[k];
+      if (k === "tn_fees" && Object.keys(obj).length > 9000) { const quedan = new Set(Object.keys(obj).sort((a,b)=>(Number(b)||0)-(Number(a)||0)).slice(0, 9000)); obj = Object.fromEntries(Object.entries(obj).filter(([x]) => quedan.has(x))); }
+      if (!(await guardarCacheMargenes(db, uid, k, obj))) ok = false;
+    }
+    if (ok) {
+      try {
+        await db.collection("users").doc(uid).update(Object.fromEntries(viejos.map(([, campo]) => [campo, FieldValue.delete()])));
+        console.log(`[margenes_meta] ${uid}: mudados ${viejos.map(([, c]) => c).join(", ")}`);
+      } catch (e) { console.warn(`[margenes_meta] ${uid} no se pudieron borrar los mapas viejos:`, e?.message || e); }
+    }
+  }
+  return out;
+}
+
 export default async function handler(req, res) {
   { const _o=String(req.headers.origin||""); res.setHeader("Access-Control-Allow-Origin", (["https://www.growithapp.com","https://growithapp.com","https://soluna-gestion.vercel.app"].includes(_o)||/^https:\/\/[a-z0-9-]+-soluna1\.vercel\.app$/.test(_o)||/^http:\/\/localhost(:\d+)?$/.test(_o))?_o:"https://www.growithapp.com"); } // allowlist CORS (regex anclada)
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -702,6 +739,14 @@ export default async function handler(req, res) {
       const userSnap = await db.collection("users").doc(uid).get();
       const userData = userSnap.data() || {};
       const stores = userData.stores || [];
+      // Cachés por venta (cargos de Tienda Nube, pagos de MP y referencias
+      // orden → pago) en docs aparte, como TEXTO JSON (una sola entrada de
+      // índice). Antes eran mapas dentro de users/{uid}: crecían con cada venta
+      // y Firestore indexa cada subcampo, hasta que el doc pasó el límite de
+      // 40.000 entradas de índice y CUALQUIER escritura en el usuario fallaba
+      // ("too many index entries for entity", Soluna 15/dic/2026 al guardar
+      // costos). Si el doc todavía tiene los mapas viejos, se mudan y se borran.
+      const cachesM = await cachesMargenes(db, uid, userData);
       // Tienda DEMO: ventas ficticias (las arma /api/stock), comisión exacta de
       // cada venta y pauta determinística — nada sale a TN/ML/MP/Meta/Google/TikTok.
       const demoMode = esDemo(userData);
@@ -1731,7 +1776,7 @@ export default async function handler(req, res) {
       // caía al % de respaldo aunque su pago real estuviera leído.
       // Pagos consultados uno por uno en MP (los que el listado por fechas no
       // trajo): users/{uid}.margenesMpFees {payId: {f, c, fin, st, ts}}.
-      const mpFeeCache = (userData.margenesMpFees && typeof userData.margenesMpFees==="object" && !Array.isArray(userData.margenesMpFees)) ? { ...userData.margenesMpFees } : {};
+      const mpFeeCache = { ...cachesM.mp_fees };
       const payFeeDe = (id, fbPay) => {
         if (!id) return null; const k = String(id);
         if (fbPay && fbPay[k] != null) return fbPay[k];
@@ -1744,7 +1789,7 @@ export default async function handler(req, res) {
       const mpInfoDe = o => { const id = o.mpPayId || mpRefCache[o.id]; if (!id) return null; const k = String(id); return infoByPayIdAll[k] || (mpFeeCache[k] && mpFeeCache[k].f != null ? { c: mpFeeCache[k].c || 1, fin: mpFeeCache[k].fin || 0 } : null); };
       // Diagnóstico de las ventas de Shopify+MP que no cruzan (para el cartel de precisión).
       const shMpDiag = { sinRef: 0, consultados: 0, estados: {} };
-      const mpRefCache = (userData.margenesMpRefs && typeof userData.margenesMpRefs==="object" && !Array.isArray(userData.margenesMpRefs)) ? { ...userData.margenesMpRefs } : {};
+      const mpRefCache = { ...cachesM.mp_refs };
       let shFeesMuestra = null;
       const shStoreRef = (userData.stores||[]).find(s => s.type==="shopify");
       if (shStoreRef && !demoMode) await ensureShopifyToken(db, uid, shStoreRef);
@@ -1809,16 +1854,14 @@ export default async function handler(req, res) {
           for (const [id,ref] of rs) { if (ref) { mpRefCache[id] = ref; changed = true; } }
         }
         if (changed) {
-          // El mapa vive en el doc del usuario (tope 1 MiB): pasado cierto tamaño
-          // se conservan solo las órdenes de los períodos que se están mirando.
+          // Tope de tamaño: pasado cierto número se conservan solo las órdenes
+          // de los períodos que se están mirando.
           let guardar = mpRefCache;
           if (Object.keys(mpRefCache).length > 6000) {
             const vivos = new Set([...(curr.raw?.orders_detail||[]), ...(prev.raw?.orders_detail||[])].map(o => String(o.id)));
             guardar = Object.fromEntries(Object.entries(mpRefCache).filter(([k]) => vivos.has(String(k))));
-            try { await db.collection("users").doc(uid).update({ margenesMpRefs: guardar }); } catch(_) {}
-          } else {
-            try { await db.collection("users").doc(uid).set({ margenesMpRefs: guardar }, { merge:true }); } catch(_) {}
           }
+          await guardarCacheMargenes(db, uid, "mp_refs", guardar);
         }
       }
       // ── Shopify + MP: pagos con referencia que el listado por fechas NO trajo ──
@@ -1854,8 +1897,7 @@ export default async function handler(req, res) {
                 for (const k of faltan) if (mpFeeCache[k]) shMpDiag.estados[mpFeeCache[k].st || "?"] = (shMpDiag.estados[mpFeeCache[k].st || "?"]||0) + 1;
                 let guardar = mpFeeCache;
                 if (Object.keys(guardar).length > 4000) { const vivos = new Set(ordsMp.map(o => String(mpRefCache[o.id]||""))); guardar = Object.fromEntries(Object.entries(mpFeeCache).filter(([k]) => vivos.has(k))); }
-                // update() reemplaza el campo entero (nunca set sin merge: pisaría el doc del usuario).
-                try { await db.collection("users").doc(uid).update({ margenesMpFees: guardar }); } catch(_) {}
+                await guardarCacheMargenes(db, uid, "mp_fees", guardar);
               }
             }
           }
@@ -1871,7 +1913,7 @@ export default async function handler(req, res) {
       // Cache permanente por orden (users/{uid}.margenesTnFees: id → {f,p,c,n,t}
       // o {f:null,ts} si TN no informó cargos, que se reintenta a los 7 días).
       // Como máximo 60 órdenes por cálculo, de a 3, para respetar el rate de TN.
-      const tnFeeCache = (userData.margenesTnFees && typeof userData.margenesTnFees==="object" && !Array.isArray(userData.margenesTnFees)) ? { ...userData.margenesTnFees } : {};
+      const tnFeeCache = { ...cachesM.tn_fees };
       let tnRates = null;
       // Cargo de una venta de TN según la tarifa declarada por su app de pago.
       // Método de la orden (payment_details.method) → payment_method_type; con
@@ -1940,7 +1982,13 @@ export default async function handler(req, res) {
           for (const [id,v] of rs) { if (v !== undefined) { tnFeeCache[id] = v; changedT = true; if (v.f != null) tnFeesNuevas++; } }
           if (i+3 < pendT.length && !bloqueado) await new Promise(r => setTimeout(r, 400));
         }
-        if (changedT) { try { await db.collection("users").doc(uid).set({ margenesTnFees: tnFeeCache }, { merge:true }); } catch(_) {} }
+        if (changedT) {
+          // Tope: las 9.000 ventas más nuevas (el id de TN crece con el tiempo).
+          let guardarT = tnFeeCache;
+          const kT = Object.keys(tnFeeCache);
+          if (kT.length > 9000) { const quedan = new Set(kT.sort((a,b)=>(Number(b)||0)-(Number(a)||0)).slice(0, 9000)); guardarT = Object.fromEntries(Object.entries(tnFeeCache).filter(([k]) => quedan.has(k))); }
+          await guardarCacheMargenes(db, uid, "tn_fees", guardarT);
+        }
         // Tarifas DECLARADAS por cada app de pago instalada (GET /payment_providers,
         // exige scope read_payments): [{name, rates:[{payment_method_type,
         // rates_definition:[{percent_fee, flat_fee:{value}, plus_tax,
