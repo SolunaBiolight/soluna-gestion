@@ -22674,7 +22674,13 @@ function DepositoEnvioModal({T,api,cliente,prefill,especial=false,corte=15,extra
         const {PDFDocument}=await import("pdf-lib"); const totalP=(await PDFDocument.load(pdfEnv.bytes,{ignoreEncryption:true})).getPageCount();
         const etiqPags=Array.from({length:totalP},(_,i)=>i).filter(i=>!(pdf.resumenIdx||[]).includes(i));
         const conPags=pedidos.map((p,k)=>(p.pags&&p.pags.length)?p:(pedidos===pedidosLista&&listaInfo.modo==="uno_por_renglon"&&etiqPags[k]!=null?{...p,pags:[etiqPags[k]]}:p));
-        const {orden,mapa}=ghDepOrdenPaginas(totalP,conPags.map(p=>({pags:p.pags||[],items:p.items||[]})),pdf.resumenIdx);
+        // 16/dic/2026: si no se leyeron TODAS las etiquetas (los productos no viajan como pedidos de la
+        // tanda), igual se ordena con las que sí se leyeron (ML por su SKU, Andreani con la tienda); las
+        // que no se reconocieron van al final.
+        const conDato=conPags.some(p=>(p.pags||[]).length&&(p.items||[]).length);
+        const parcial=!conDato?((pdf.mlPeds||[]).length?pdf.mlPeds:(pdf.andPeds||[])):null;
+        const fuente=parcial&&parcial.length?parcial:conPags;
+        const {orden,mapa}=ghDepOrdenPaginas(totalP,fuente.map(p=>({pags:p.pags||[],items:p.items||[]})),pdf.resumenIdx);
         if(orden){
           const key=orden.join(",")+"|"+pdfEnv.bytes.length;
           if(ordRef.current?.key!==key){ setProg("Ordenando las etiquetas por producto…"); ordRef.current={key,bytes:await ghPdfReordenar(pdfEnv.bytes,orden)}; }
