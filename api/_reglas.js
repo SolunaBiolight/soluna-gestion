@@ -42,17 +42,35 @@ const num = (v, def) => { const n = Number(v); return isFinite(n) ? n : def; };
 const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const sinTilde = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 const comodin = (p) => new RegExp("^" + p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$", "i");
+const nrm = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const primeraPalabra = (x) => nrm(x).split(" ")[0] || "";
+const esIdMeta = (v) => /^\d{10,}$/.test(String(v || "").trim());
+// Pagos iniciados (initiate_checkout del píxel): se toma UNA fuente para no contar doble.
+const IC_TIPOS = ["omni_initiated_checkout", "offsite_conversion.fb_pixel_initiate_checkout", "initiate_checkout"];
+const pagosIni = (acts) => { for (const t of IC_TIPOS) { const a = (acts || []).find(x => x.action_type === t); if (a) return parseFloat(a.value) || 0; } return 0; };
 const host = (u) => String(u || "").toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/[/?#].*$/, "").replace(/:\d+$/, "").replace(/^www\./, "");
 
 // ── Esquema de una regla (JSON estructurado, sin IA) ──
 // Una regla = alcance (a qué objetos) + horario + condiciones (métricas en ventanas de tiempo) + acción + límites.
 // El motor es determinístico: con los mismos datos da el mismo resultado.
 export const ESQUEMA = {
-  metricas: ["gasto", "ventas", "revenue", "roas", "cpa", "cpa_ref", "gasto_en_cpa", "presupuesto", "puja", "edad_horas", "subidas_hoy", "bajadas_hoy", "bajadas_total", "acciones_hoy", "acciones_total", "adsets_nuevos_hoy", "hora_local"],
-  ventanas: ["hoy_local", "ultimas_h:N", "ultimas_min:N", "desde_ultima_vuelta", "desde_ultima_accion", "ultimos_dias:N"],
+  metricas: ["gasto", "ventas", "revenue", "roas", "cpa", "cpa_ref", "gasto_en_cpa", "presupuesto", "puja", "edad_horas", "subidas_hoy", "bajadas_hoy", "bajadas_total", "acciones_hoy", "acciones_total", "adsets_nuevos_hoy", "hora_local",
+    "pagos_iniciados", "costo_por_pago_iniciado", "clics_unicos", "cpc_unico", "ctr_link", "cpm"],
+  metricas_meta: {
+    pagos_iniciados: "initiate_checkout del píxel de Meta (una sola fuente: omni → píxel → genérico)",
+    costo_por_pago_iniciado: "gasto / pagos_iniciados (USD)",
+    clics_unicos: "clics únicos en el enlace (unique_inline_link_clicks). Solo en ventanas por día (ultimos_dias:N, vida): Meta no los da por hora; en ventanas por hora la condición da falsa. En ultimos_dias:N es la suma diaria (aproximada); en 'vida' es el número exacto de Meta",
+    cpc_unico: "gasto / clics_unicos (USD; mismas ventanas que clics_unicos)",
+    ctr_link: "clics en el enlace / impresiones × 100 (%)",
+    cpm: "gasto / impresiones × 1000 (USD)",
+  },
+  ventanas: ["hoy_local", "ultimas_h:N", "ultimas_min:N", "desde_ultima_vuelta", "desde_ultima_accion", "ultimos_dias:N", "vida"],
+  ventana_vida: "desde que se creó el objeto (campaña, conjunto o anuncio). Gasto y métricas de Meta: total de Meta (date_preset maximum). Ventas: las de Impultienda hasta 60 días atrás.",
   ops: [">=", ">", "<=", "<", "==", "!="],
   acciones: ["presupuesto_pct", "presupuesto_monto", "puja_pct", "puja_monto", "pausar"],
-  niveles: ["campana_cbo", "adset_abo", "adset_puja", "campana", "adset"],
+  niveles: ["campana_cbo", "adset_abo", "adset_puja", "campana", "adset", "anuncio"],
+  nivel_anuncio: "Anuncios ACTIVOS (dentro de campañas y conjuntos activos). Única acción: pausar. Ventas por anuncio = utm_content con el id del anuncio ({{ad.id}}) o su nombre (completo, o la primera palabra si es única dentro de la campaña).",
+  limites_extra: { no_ultimo_activo: "true: nunca pausa el último anuncio activo de un conjunto; solo deja un aviso en el registro", min_edad_horas: "también para anuncios (horas desde que se creó)" },
   valores_especiales: ["cpa", "front_ticket"],
   multiplicar_por: ["adsets_nuevos_hoy"],
   estrategias: ["LOWEST_COST", "BID_CAP", "COST_CAP", "MIN_ROAS"],
@@ -65,6 +83,15 @@ export const ESQUEMA = {
     limites: { espera_min_misma_accion: 120, piso: "presupuesto_inicial", max_por_dia: 6, min_edad_horas: 24 },
   },
 };
+// Plantillas sugeridas (desactivadas): cada cliente define X / Y y las activa.
+export const PLANTILLAS = [
+  { nombre: "Poda sin pagos iniciados", prioridad: 5, activa: false, alcance: {}, horario: { zona: "pais_tienda", desde: "00:00", hasta: "24:00" },
+    condiciones: { y: [{ metrica: "gasto", ventana: "vida", op: ">=", valor: 15 }, { metrica: "pagos_iniciados", ventana: "vida", op: "==", valor: 0 }] },
+    accion: { tipo: "pausar", nivel: "anuncio" }, limites: { min_edad_horas: 24, no_ultimo_activo: true, una_vez_por_objeto: true }, _nota: "X = gasto de vida (15 USD de ejemplo): cambialo antes de activarla" },
+  { nombre: "Poda sin ventas", prioridad: 6, activa: false, alcance: {}, horario: { zona: "pais_tienda", desde: "00:00", hasta: "24:00" },
+    condiciones: { y: [{ metrica: "gasto", ventana: "vida", op: ">=", valor: 40 }, { metrica: "ventas", ventana: "vida", op: "==", valor: 0 }] },
+    accion: { tipo: "pausar", nivel: "anuncio" }, limites: { min_edad_horas: 24, no_ultimo_activo: true, una_vez_por_objeto: true }, _nota: "Y = gasto de vida (40 USD de ejemplo): cambialo antes de activarla" },
+];
 // Reglas base que carga la pantalla con un clic (orden = prioridad: cortar → bajar → subir). Todo en USD.
 export const REGLAS_BASE = [
   { nombre: "Cortar: gasta y no vende", prioridad: 10, activa: true, alcance: { tipo: ["CBO"] }, horario: { zona: "pais_tienda", desde: "00:00", hasta: "24:00" },
@@ -119,7 +146,7 @@ export function validarRegla(x) {
     const o = {};
     o.metrica = String(c.metrica || ""); if (!ESQUEMA.metricas.includes(o.metrica)) err.push(`${ruta}.metrica: "${o.metrica}" no es una de ${ESQUEMA.metricas.join(", ")}`);
     o.ventana = c.ventana == null ? "hoy_local" : String(c.ventana);
-    if (!/^(hoy_local|desde_ultima_vuelta|desde_ultima_accion|ultimas_h:\d+|ultimas_min:\d+|ultimos_dias:\d+)$/.test(o.ventana)) err.push(`${ruta}.ventana: "${o.ventana}" no es una de ${ESQUEMA.ventanas.join(", ")}`);
+    if (!/^(hoy_local|vida|desde_ultima_vuelta|desde_ultima_accion|ultimas_h:\d+|ultimas_min:\d+|ultimos_dias:\d+)$/.test(o.ventana)) err.push(`${ruta}.ventana: "${o.ventana}" no es una de ${ESQUEMA.ventanas.join(", ")}`);
     o.op = String(c.op || ""); if (!ESQUEMA.ops.includes(o.op)) err.push(`${ruta}.op: "${o.op}" no es uno de ${ESQUEMA.ops.join(" ")}`);
     if (o.metrica === "hora_local" && esHora(c.valor)) o.valor = aMin(c.valor, 0);
     else { o.valor = Number(c.valor); if (!isFinite(o.valor)) err.push(`${ruta}.valor: "${c.valor}" no es un número`); }
@@ -148,6 +175,7 @@ export function validarRegla(x) {
     if (r.accion.multiplicar_por && !ESQUEMA.multiplicar_por.includes(r.accion.multiplicar_por)) err.push(`accion.multiplicar_por: "${r.accion.multiplicar_por}" no es uno de ${ESQUEMA.multiplicar_por.join(", ")}`);
     if (r.accion.tipo.startsWith("presupuesto") && !["campana_cbo", "adset_abo"].includes(r.accion.nivel)) err.push("accion.nivel: una acción de presupuesto va en campana_cbo o adset_abo");
     if (r.accion.tipo.startsWith("puja") && r.accion.nivel !== "adset_puja") err.push("accion.nivel: una acción de puja va en adset_puja");
+    if (r.accion.nivel === "anuncio" && r.accion.tipo !== "pausar") err.push("accion.nivel: a nivel anuncio la única acción es pausar");
   }
   // Límites
   const l = x.limites == null ? {} : x.limites;
@@ -155,7 +183,7 @@ export function validarRegla(x) {
   const ent = (v, campo, def) => { if (v == null) return def; const n = Number(v); if (!isFinite(n) || n < 0) { err.push(`limites.${campo}: "${v}" no es un número ≥ 0`); return def; } return n; };
   r.limites = {
     espera_min_misma_accion: ent(l.espera_min_misma_accion, "espera_min_misma_accion", 0), max_por_dia: ent(l.max_por_dia, "max_por_dia", 0),
-    una_vez_por_objeto: !!l.una_vez_por_objeto, min_edad_horas: ent(l.min_edad_horas, "min_edad_horas", 24), tope_pct_dia: ent(l.tope_pct_dia, "tope_pct_dia", 0),
+    una_vez_por_objeto: !!l.una_vez_por_objeto, no_ultimo_activo: !!l.no_ultimo_activo, min_edad_horas: ent(l.min_edad_horas, "min_edad_horas", 24), tope_pct_dia: ent(l.tope_pct_dia, "tope_pct_dia", 0),
     piso: l.piso === undefined ? "presupuesto_inicial" : l.piso === null ? null : l.piso === "presupuesto_inicial" ? l.piso : (isFinite(Number(l.piso)) ? Number(l.piso) : (err.push(`limites.piso: "${l.piso}" no es "presupuesto_inicial", un monto en USD ni null`), "presupuesto_inicial")),
     congelar_si: l.congelar_si == null ? null : hoja(l.congelar_si, "limites.congelar_si"),
   };
@@ -163,8 +191,8 @@ export function validarRegla(x) {
 }
 
 // Texto legible de una regla (lo que muestra la pantalla y el MCP).
-const VENT_TXT = (v) => v === "hoy_local" ? "hoy (hora local)" : v === "desde_ultima_vuelta" ? "últimos 15 min" : v === "desde_ultima_accion" ? "desde la última acción de esta regla" : v.startsWith("ultimas_h:") ? `últimas ${v.slice(10)} h` : v.startsWith("ultimas_min:") ? `últimos ${v.slice(12)} min` : v.startsWith("ultimos_dias:") ? `últimos ${v.slice(13)} días` : v;
-const NIVEL_TXT = { campana_cbo: "campaña CBO", adset_abo: "conjunto ABO", adset_puja: "conjunto con bid/cost cap", campana: "campaña", adset: "conjunto" };
+const VENT_TXT = (v) => v === "vida" ? "de vida" : v === "hoy_local" ? "hoy (hora local)" : v === "desde_ultima_vuelta" ? "últimos 15 min" : v === "desde_ultima_accion" ? "desde la última acción de esta regla" : v.startsWith("ultimas_h:") ? `últimas ${v.slice(10)} h` : v.startsWith("ultimas_min:") ? `últimos ${v.slice(12)} min` : v.startsWith("ultimos_dias:") ? `últimos ${v.slice(13)} días` : v;
+const NIVEL_TXT = { campana_cbo: "campaña CBO", adset_abo: "conjunto ABO", adset_puja: "conjunto con bid/cost cap", campana: "campaña", adset: "conjunto", anuncio: "anuncio" };
 const condTxt = (c) => !c ? "siempre" : c.y ? c.y.map(s => s.o ? `(${condTxt(s)})` : condTxt(s)).join(" Y ") : c.o ? c.o.map(s => s.y ? `(${condTxt(s)})` : condTxt(s)).join(" O ") : c.no ? `NO (${condTxt(c.no)})` : `${c.metrica} (${VENT_TXT(c.ventana)}) ${c.op} ${c.metrica === "hora_local" ? hhmm(c.valor) : c.valor}`;
 export function textoRegla(r) {
   const a = r.alcance || {}, al = [];
@@ -178,7 +206,7 @@ export function textoRegla(r) {
   const vt = v === "cpa" ? "1 CPA de referencia" : v === "front_ticket" ? "el ticket del producto principal" : typeof v === "number" ? `${v > 0 ? "+" : ""}${v}${ac.tipo.endsWith("_pct") ? " %" : " USD"}` : "";
   const acc = ac.tipo === "pausar" ? "pausar" : `${ac.tipo.startsWith("puja") ? "tope de puja" : "presupuesto"} ${vt}${ac.multiplicar_por ? ` por cada ${ac.multiplicar_por.replace(/_/g, " ")}` : ""}`;
   const l = r.limites || {}, lim = [];
-  if (l.espera_min_misma_accion) lim.push(`esperar ${l.espera_min_misma_accion} min entre acciones`); if (l.max_por_dia) lim.push(`máximo ${l.max_por_dia} por día`); if (l.una_vez_por_objeto) lim.push("una sola vez por campaña/conjunto");
+  if (l.espera_min_misma_accion) lim.push(`esperar ${l.espera_min_misma_accion} min entre acciones`); if (l.max_por_dia) lim.push(`máximo ${l.max_por_dia} por día`); if (l.una_vez_por_objeto) lim.push("una sola vez por objeto"); if (l.no_ultimo_activo) lim.push("nunca el último anuncio activo del conjunto");
   if (ac.tipo?.startsWith("presupuesto")) lim.push(l.piso === "presupuesto_inicial" ? "nunca debajo del presupuesto inicial (o del último puesto a mano)" : l.piso == null ? "sin piso" : `piso ${l.piso} USD`);
   if (l.tope_pct_dia) lim.push(`tope +${l.tope_pct_dia} % sobre el piso`); if (l.min_edad_horas) lim.push(`solo con ≥ ${l.min_edad_horas} h desde que arrancó`); if (l.congelar_si) lim.push(`se congela el resto del día si ${condTxt(l.congelar_si)}`);
   return `[prioridad ${r.prioridad}] ${r.nombre}${r.activa === false ? " (PAUSADA)" : ""} · Aplica en: ${al.length ? al.join("; ") : "todas las campañas"} · Nivel: ${NIVEL_TXT[ac.nivel] || ac.nivel} · Horario: ${hor} · SI ${condTxt(r.condiciones)} → ${acc}${lim.length ? ` · Límites: ${lim.join("; ")}` : ""}`;
@@ -192,6 +220,12 @@ export const LOGICA_MOTOR = [
   "Para cada objeto se prueban las reglas por prioridad (menor primero). Una regla aplica si: el objeto está en su alcance y nivel; no tiene un texto excluido en el nombre; tiene la edad mínima; es su horario (y no una ventana excluida); no está congelada ni agotada (una vez por objeto, máximo por día, espera entre acciones); y sus condiciones dan verdadero. Una métrica sin datos (p. ej. ROAS sin gasto) hace falsa la condición.",
   "La primera regla que aplica ejecuta su acción y ese objeto no recibe otra en la misma vuelta. Presupuesto: nunca debajo del piso ni arriba del tope diario; si el límite deja el valor igual, no hay acción. 'cpa' = CPA de referencia de la campaña (5 días con 3+ ventas; si no, el promedio de todas); 'front_ticket' = mediana del ticket del producto principal.",
   "Aplica en Meta (o solo registra, en simulación) y guarda cada acción con la regla, las métricas usadas, el cálculo, antes/después, hora local y zona.",
+  "Nivel anuncio: se leen los anuncios ACTIVOS (sus campañas y conjuntos también lo están). Única acción: pausar. min_edad_horas cuenta desde que se creó el anuncio y excluir_nombre_contiene mira el nombre del anuncio, del conjunto y de la campaña. Con limites.no_ultimo_activo no se pausa el último anuncio activo de un conjunto: queda un aviso en el registro.",
+  "Ventas por anuncio: utm_content con el id del anuncio ({{ad.id}}), o el nombre del anuncio completo, o su primera palabra (solo si identifica a UN anuncio de esa campaña). Cada acción a nivel anuncio guarda en sus datos cómo se cruzaron sus ventas (ventas_cruce) y la vuelta guarda el resumen del cruce (cruce_anuncios).",
+  "Métricas de Meta en todos los niveles: pagos_iniciados (initiate_checkout del píxel), costo_por_pago_iniciado, clics_unicos y cpc_unico (solo en ventanas por día y 'vida'), ctr_link y cpm. Ventana 'vida' = desde que se creó el objeto (Meta: total de por vida; ventas: hasta 60 días).",
+  "Orden dentro de cada campaña: primero sus anuncios, después sus conjuntos y al final la campaña. Si en una vuelta se pausa un anuncio, ese conjunto y su campaña NO reciben subidas de presupuesto ni de puja en esa misma vuelta (queda registrado como bloqueo).",
+  "Choque de reglas: si una regla de menor prioridad también aplicaría al mismo objeto con una acción contraria (subir vs bajar, o pausar vs cambiar presupuesto), no se ejecuta: queda en el registro como 'bloqueada por conflicto' con la regla que ganó. reglas_simular muestra esos choques antes de crear la regla.",
+  "Nunca se reactiva nada: el motor solo pausa, y lo pausado a mano tampoco se toca (solo se leen objetos activos).",
 ];
 
 async function metaGet(path, params, tok) {
@@ -269,7 +303,8 @@ async function ventasRecientes(db, uid, cfg, dias) {
     if (!ultima || t > ultima) ultima = t;
     const x = o.post_compra ? (atr[o.orden_original] || atribuirUtm(o.utm, idx)) : atr[o.order_id];
     const it = o.post_compra ? null : ((o.items || []).find(i => !/bump|upsell|downsell/i.test(String(i.tipo || ""))) || (o.items || [])[0]);
-    ventas.push({ t, usd: aUsd(Number(o.total) || 0, o.moneda, fx) ?? 0, n: o.post_compra ? 0 : 1, c: x?.c || null, s: x?.s || null, tienda: o.store_id || null, pais: paisDeUtm(o.utm) || null,
+    const ucont = (() => { for (const [k, v] of Object.entries(o.utm || {})) if (String(k).toLowerCase() === "utm_content" && v) return String(v).trim(); return null; })();
+    ventas.push({ t, usd: aUsd(Number(o.total) || 0, o.moneda, fx) ?? 0, n: o.post_compra ? 0 : 1, c: x?.c || null, s: x?.s || null, a: x?.a || null, uc: ucont, tienda: o.store_id || null, pais: paisDeUtm(o.utm) || null,
       tk: it ? aUsd((Number(it.precio) || 0) * (Number(it.cant) || 1), o.moneda, fx) : null });
   }
   return { ventas, tiendas, ultima, fx };
@@ -322,8 +357,12 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
   if (sinEdicion.length && !simular) vuelta.errores.push(`Sin token con ads_management para: ${sinEdicion.join(", ")}`);
 
   // 1) Leer TODO antes de decidir nada.
+  const hojas = (c, out = []) => { if (!c) return out; if (c.y || c.o) (c.y || c.o).forEach(x => hojas(x, out)); else if (c.no) hojas(c.no, out); else out.push(c); return out; };
+  const conds = reglas.flatMap(r => [...hojas(r.condiciones), ...(r.limites.congelar_si ? [r.limites.congelar_si] : [])]);
+  const usaVida = conds.some(c => c.ventana === "vida");
+  const conAds = reglas.some(r => r.accion.nivel === "anuncio");
   let V;
-  try { V = await ventasRecientes(db, uid, impCfg, 8); } catch (e) { vuelta.errores.push(`Ventas de Impultienda: ${e.message}`); }
+  try { V = await ventasRecientes(db, uid, impCfg, usaVida ? 60 : 8); } catch (e) { vuelta.errores.push(`Ventas de Impultienda: ${e.message}`); }
   const datos = [];
   const usaAnuncios = (r) => r.alcance.fanpages.length || r.alcance.dominios.length || r.alcance.links.length;
   const conAnuncios = reglas.some(usaAnuncios);
@@ -331,11 +370,19 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
     const tzC = c.tz || "America/Los_Angeles", hoyC = hoyEn(tzC, ahora);
     const activo = JSON.stringify([{ field: "effective_status", operator: "IN", value: ["ACTIVE"] }]);
     try {
-      const [camps, sets, horas, dias] = await Promise.all([
+      // Por hora Meta no da clics únicos: ahí van solo gasto, pagos iniciados, clics de enlace e impresiones.
+      const FH = "spend,actions,inline_link_clicks,impressions", FD = FH + ",unique_inline_link_clicks";
+      const rangoH = JSON.stringify({ since: sumaDias(hoyC, -1), until: hoyC }), rangoD = JSON.stringify({ since: sumaDias(hoyC, -7), until: hoyC });
+      const [camps, sets, horas, dias, vida, adsAct, adH, adD, adV] = await Promise.all([
         metaTodo(`${c.id}/campaigns`, { fields: "id,name,effective_status,daily_budget,lifetime_budget,bid_strategy,start_time,created_time", filtering: activo, limit: "200" }, c.tokLee, 10),
         metaTodo(`${c.id}/adsets`, { fields: "id,name,campaign_id,effective_status,daily_budget,lifetime_budget,bid_strategy,bid_amount,start_time,created_time,promoted_object", filtering: activo, limit: "300" }, c.tokLee, 10),
-        metaTodo(`${c.id}/insights`, { level: "adset", fields: "adset_id,campaign_id,spend", time_increment: "1", breakdowns: "hourly_stats_aggregated_by_advertiser_time_zone", time_range: JSON.stringify({ since: sumaDias(hoyC, -1), until: hoyC }), limit: "500" }, c.tokLee, 40),
-        metaTodo(`${c.id}/insights`, { level: "adset", fields: "adset_id,campaign_id,spend", time_increment: "1", time_range: JSON.stringify({ since: sumaDias(hoyC, -7), until: hoyC }), limit: "500" }, c.tokLee, 25),
+        metaTodo(`${c.id}/insights`, { level: "adset", fields: "adset_id,campaign_id," + FH, time_increment: "1", breakdowns: "hourly_stats_aggregated_by_advertiser_time_zone", time_range: rangoH, limit: "500" }, c.tokLee, 40),
+        metaTodo(`${c.id}/insights`, { level: "adset", fields: "adset_id,campaign_id," + FD, time_increment: "1", time_range: rangoD, limit: "500" }, c.tokLee, 25),
+        usaVida ? metaTodo(`${c.id}/insights`, { level: "adset", fields: "adset_id,campaign_id," + FD, date_preset: "maximum", filtering: JSON.stringify([{ field: "adset.effective_status", operator: "IN", value: ["ACTIVE"] }]), limit: "500" }, c.tokLee, 10) : [],
+        conAds ? metaTodo(`${c.id}/ads`, { fields: "id,name,adset_id,campaign_id,effective_status,created_time", filtering: activo, limit: "500" }, c.tokLee, 20) : [],
+        conAds ? metaTodo(`${c.id}/insights`, { level: "ad", fields: "ad_id,adset_id,campaign_id," + FH, time_increment: "1", breakdowns: "hourly_stats_aggregated_by_advertiser_time_zone", time_range: rangoH, filtering: JSON.stringify([{ field: "ad.effective_status", operator: "IN", value: ["ACTIVE"] }]), limit: "500" }, c.tokLee, 60) : [],
+        conAds ? metaTodo(`${c.id}/insights`, { level: "ad", fields: "ad_id,adset_id,campaign_id," + FD, time_increment: "1", time_range: rangoD, filtering: JSON.stringify([{ field: "ad.effective_status", operator: "IN", value: ["ACTIVE"] }]), limit: "500" }, c.tokLee, 40) : [],
+        conAds && usaVida ? metaTodo(`${c.id}/insights`, { level: "ad", fields: "ad_id,adset_id,campaign_id," + FD, date_preset: "maximum", filtering: JSON.stringify([{ field: "ad.effective_status", operator: "IN", value: ["ACTIVE"] }]), limit: "500" }, c.tokLee, 20) : [],
       ]);
       // Anuncios (fanpage, link, video/imagen) solo si alguna regla los usa. Incluye los pausados,
       // para saber qué creativos ya corrieron en cada campaña.
@@ -344,41 +391,74 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
         ads.push(...await metaTodo(`${c.id}/ads`, { fields: "id,adset_id,campaign_id,effective_status,creative{id,actor_id,object_story_spec,asset_feed_spec,effective_object_story_id,object_url,link_url}",
           filtering: JSON.stringify([{ field: "campaign.id", operator: "IN", value: camps.slice(i, i + 50).map(x => x.id) }]), limit: "200" }, c.tokLee, 15));
       }
-      datos.push({ c, tzC, hoyC, camps, sets, horas, dias, ads });
+      datos.push({ c, tzC, hoyC, camps, sets, horas, dias, vida, ads, adsAct, adH, adD, adV });
     } catch (e) { vuelta.errores.push(`${c.nombre}: ${e.message}`); }
   }));
   if (vuelta.errores.length || !V) { vuelta.saltada = "errores de lectura: esta vuelta no tocó nada"; return cerrar(); }
 
   // 2) Gasto (USD) por conjunto: horas [inicio, usd] de hoy/ayer + días; lo que Meta aún no
   // repartió por hora va a la media hora más reciente.
-  const gH = {}, gD = {}, campDeSet = {};
-  for (const d of datos) {
-    const fxk = (v) => aUsd(parseFloat(v) || 0, d.c.moneda, V.fx) ?? 0;
-    const hoyPorSet = {};
-    for (const x of d.horas) {
+  // Cada entrada: [inicio, usd, extras {ic pagos iniciados, cl clics enlace, ucl clics únicos (null por hora), im impresiones}].
+  const gH = {}, gD = {}, aH = {}, aD = {}, VIDA = {}, campDeSet = {};
+  const extras = (x, conUnicos) => ({ ic: pagosIni(x.actions), cl: parseFloat(x.inline_link_clicks) || 0, ucl: conUnicos ? (parseFloat(x.unique_inline_link_clicks) || 0) : null, im: parseFloat(x.impressions) || 0 });
+  const restar = (a, b) => ({ ic: Math.max(0, a.ic - b.ic), cl: Math.max(0, a.cl - b.cl), ucl: null, im: Math.max(0, a.im - b.im) });
+  const sumar = (a, b) => ({ ic: a.ic + b.ic, cl: a.cl + b.cl, ucl: null, im: a.im + b.im });
+  const cargar = (filasH, filasD, filasV, key, H, D, d, fxk) => {
+    const hoyPor = {};
+    for (const x of filasH) {
       const hh = parseInt(String(x.hourly_stats_aggregated_by_advertiser_time_zone || "").slice(0, 2), 10);
       if (!isFinite(hh)) continue;
-      const u = fxk(x.spend); campDeSet[x.adset_id] = x.campaign_id;
-      (gH[x.adset_id] = gH[x.adset_id] || []).push([utcDeLocal(x.date_start, hh, d.tzC), u]);
-      if (x.date_start === d.hoyC) hoyPorSet[x.adset_id] = (hoyPorSet[x.adset_id] || 0) + u;
+      const u = fxk(x.spend), ex = extras(x, false), id = x[key]; if (key === "adset_id") campDeSet[id] = x.campaign_id;
+      (H[id] = H[id] || []).push([utcDeLocal(x.date_start, hh, d.tzC), u, ex]);
+      if (x.date_start === d.hoyC) { const h = hoyPor[id] || (hoyPor[id] = { u: 0, ex: { ic: 0, cl: 0, ucl: null, im: 0 } }); h.u += u; h.ex = sumar(h.ex, ex); }
     }
-    for (const x of d.dias) {
-      const u = fxk(x.spend); campDeSet[x.adset_id] = x.campaign_id;
-      (gD[x.adset_id] = gD[x.adset_id] || []).push([utcDeLocal(x.date_start, 0, d.tzC), u]);
-      if (x.date_start === d.hoyC) { const falta = u - (hoyPorSet[x.adset_id] || 0); if (falta > 0.01) (gH[x.adset_id] = gH[x.adset_id] || []).push([ahora - 30 * 60000, falta]); }
+    for (const x of filasD) {
+      const u = fxk(x.spend), ex = extras(x, true), id = x[key]; if (key === "adset_id") campDeSet[id] = x.campaign_id;
+      (D[id] = D[id] || []).push([utcDeLocal(x.date_start, 0, d.tzC), u, ex]);
+      // Lo que Meta todavía no repartió por hora va a la media hora más reciente.
+      if (x.date_start === d.hoyC) { const h = hoyPor[id] || { u: 0, ex: { ic: 0, cl: 0, ucl: null, im: 0 } }; const falta = u - h.u, fe = restar(ex, h.ex); if (falta > 0.01 || fe.ic || fe.cl || fe.im) (H[id] = H[id] || []).push([ahora - 30 * 60000, Math.max(0, falta), fe]); }
     }
+    for (const x of filasV) VIDA[x[key]] = { g: fxk(x.spend), ...extras(x, true) };
+  };
+  for (const d of datos) {
+    const fxk = (v) => aUsd(parseFloat(v) || 0, d.c.moneda, V.fx) ?? 0;
+    cargar(d.horas, d.dias, d.vida, "adset_id", gH, gD, d, fxk);
+    cargar(d.adH, d.adD, d.adV, "ad_id", aH, aD, d, fxk);
   }
+  // Ventas por anuncio: id del anuncio en utm_content (o el cruce de atribuirUtm por nombre único) y, si no,
+  // el nombre completo o la primera palabra del utm_content contra los anuncios activos de esa campaña (único).
+  const adsPorCamp = {};
+  for (const d of datos) for (const ad of d.adsAct) (adsPorCamp[ad.campaign_id] = adsPorCamp[ad.campaign_id] || []).push(ad);
+  const cruce = { ventas_con_campana: 0, id: 0, nombre: 0, primera_palabra: 0, sin_anuncio: 0 };
+  if (conAds) for (const v of V.ventas) {
+    if (!v.n || !v.c) continue;
+    cruce.ventas_con_campana++;
+    if (v.a) { v.am = v.uc && v.uc === v.a ? "id" : esIdMeta(v.uc) ? "id" : "nombre"; cruce[v.am]++; continue; }
+    const lista = adsPorCamp[v.c] || [], u = nrm(v.uc);
+    let hit = null, m = null;
+    if (u) { const h1 = lista.filter(a => nrm(a.name) === u); if (h1.length === 1) { hit = h1[0]; m = "nombre"; } }
+    if (!hit && u) { const p1 = primeraPalabra(v.uc), h2 = p1 ? lista.filter(a => primeraPalabra(a.name) === p1) : []; if (h2.length === 1) { hit = h2[0]; m = "primera_palabra"; } }
+    if (hit) { v.a = hit.id; v.am = m; cruce[m]++; } else cruce.sin_anuncio++;
+  }
+  if (conAds) vuelta.cruce_anuncios = cruce;
   const setsDeCamp = {};
   for (const d of datos) for (const s of d.sets) (setsDeCamp[s.campaign_id] = setsDeCamp[s.campaign_id] || []).push(s.id);
   for (const [s, c] of Object.entries(campDeSet)) { const l = setsDeCamp[c] || (setsDeCamp[c] = []); if (!l.includes(s)) l.push(s); }
   // Métricas de un nodo en una ventana [desde, ahora]. Gasto por hora: entra la hora que termina después de `desde`.
-  const met = (nivel, id, desde, porDia = false) => {
-    const sets = nivel === "c" ? (setsDeCamp[id] || []) : [id];
-    let gasto = 0;
-    for (const s of sets) for (const [t, u] of (porDia ? gD[s] : gH[s]) || []) if (t + (porDia ? 86400000 : 3600000) > desde && t <= ahora) gasto += u;
-    let n = 0, rev = 0;
-    for (const v of V.ventas) if (v[nivel] === id && v.t >= desde && v.t <= ahora) { n += v.n; rev += v.usd; }
-    return { gasto: r2(gasto), ventas: n, rev: r2(rev), roas: gasto > 0 ? r2(rev / gasto) : null };
+  // Ventana 'vida': gasto y métricas de Meta = total de por vida (VIDA); ventas desde `desde` (= creación del objeto).
+  const met = (nivel, id, desde, porDia = false, vida = false) => {
+    const ids = nivel === "c" ? (setsDeCamp[id] || []) : [id];
+    const H = nivel === "a" ? aH : gH, D = nivel === "a" ? aD : gD;
+    let gasto = 0; const ex = { ic: 0, cl: 0, ucl: porDia || vida ? 0 : null, im: 0 }; let faltaVida = false;
+    for (const s of ids) {
+      if (vida) { const x = VIDA[s]; if (!x) { faltaVida = true; continue; } gasto += x.g; ex.ic += x.ic; ex.cl += x.cl; ex.ucl += x.ucl; ex.im += x.im; continue; }
+      for (const [t, u, e] of (porDia ? D[s] : H[s]) || []) if (t + (porDia ? 86400000 : 3600000) > desde && t <= ahora) { gasto += u; ex.ic += e.ic; ex.cl += e.cl; ex.im += e.im; if (ex.ucl != null) ex.ucl = e.ucl == null ? null : ex.ucl + e.ucl; }
+    }
+    let n = 0, rev = 0; const porCruce = {};
+    for (const v of V.ventas) if (v[nivel] === id && v.t >= desde && v.t <= ahora) { n += v.n; rev += v.usd; if (nivel === "a" && v.n) porCruce[v.am || "id"] = (porCruce[v.am || "id"] || 0) + v.n; }
+    // Un anuncio/conjunto nuevo puede no tener fila de vida todavía: sin gasto de Meta = 0.
+    if (vida && faltaVida && nivel !== "c" && !gasto) Object.assign(ex, { ic: 0, cl: 0, ucl: 0, im: 0 });
+    return { gasto: r2(gasto), ventas: n, rev: r2(rev), roas: gasto > 0 ? r2(rev / gasto) : null, ...ex, porCruce };
   };
   // Anuncios por conjunto: fanpages, links, dominios y medios (video/imagen/post) para el alcance y los adsets nuevos.
   const AD = {}, mediosDeCamp = {};
@@ -431,6 +511,12 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
   const enVentana = (m, desde, hasta) => desde <= hasta ? (m >= desde && m < hasta) : (m >= desde || m < hasta);
   const comp = (a, op, b) => a == null || b == null ? false : op === ">=" ? a >= b : op === ">" ? a > b : op === "<=" ? a <= b : op === "<" ? a < b : op === "==" ? Math.abs(a - b) < 1e-9 : Math.abs(a - b) >= 1e-9;
   const estrategiaDe = (n) => Object.keys(ESTRAT).find(k => ESTRAT[k].includes(n?.bid_strategy)) || null;
+  // Anticontradicción: conjuntos y campañas con un anuncio pausado en esta vuelta no reciben subidas.
+  const pausaEnSet = new Set(), pausaEnCamp = new Set();
+  const activosPorSet = {};
+  for (const d of datos) for (const ad of d.adsAct) activosPorSet[ad.adset_id] = (activosPorSet[ad.adset_id] || 0) + 1;
+  const conflictos = [];
+  const sentido = (a) => a.accion === "pausar" ? "pausar" : a.despues > a.antes ? "subir" : "bajar";
 
   for (const d of datos) {
     const setsPorId = Object.fromEntries(d.sets.map(s => [s.id, s]));
@@ -441,12 +527,14 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
       const todosSets = (setsDeCamp[camp.id] || []).map(id => setsPorId[id]).filter(Boolean);
       const infoSets = (lista) => { const f = new Set(), lk = new Set(), dm = new Set(), px = new Set(); for (const s of lista) { if (s.promoted_object?.pixel_id) px.add(String(s.promoted_object.pixel_id)); const x = AD[s.id]; if (!x) continue; for (const v of x.fanpage) { f.add(v); if (nombrePagina[v]) f.add(nombrePagina[v]); } for (const v of x.link) lk.add(v); for (const v of x.dominio) dm.add(v); } return { fanpage: [...f], link: [...lk], dominio: [...dm], pixel: [...px] }; };
       if (!(vuelta.campanas = vuelta.campanas || []).some(x => x.id === camp.id) && vuelta.campanas.length < 150) vuelta.campanas.push({ id: camp.id, nombre: camp.name, cuenta: d.c.nombre });
-      // Objetos: la campaña y cada uno de sus conjuntos.
-      const objetos = [{ nodo: camp, tipo: "campaign", sets: todosSets, budget: esCBO ? parseInt(camp.daily_budget) : null, cap: null }];
+      // Objetos, en este orden: anuncios activos, conjuntos y la campaña (así una pausa de anuncio frena las subidas de arriba).
+      const objetos = [];
+      if (conAds) for (const ad of (adsPorCamp[camp.id] || [])) { const s = setsPorId[ad.adset_id]; if (s) objetos.push({ nodo: ad, tipo: "ad", set: s, sets: [s], budget: null, cap: null }); }
       for (const s of todosSets) objetos.push({ nodo: s, tipo: "adset", sets: [s], budget: !esCBO && parseInt(s.daily_budget) > 0 ? parseInt(s.daily_budget) : null, cap: CAPS.includes(s.bid_strategy) && parseInt(s.bid_amount) > 0 ? parseInt(s.bid_amount) : null });
+      objetos.push({ nodo: camp, tipo: "campaign", sets: todosSets, budget: esCBO ? parseInt(camp.daily_budget) : null, cap: null });
       for (const o of objetos) {
         const n = o.nodo, st = nuevo(n.id), fecha = hoyEn(tzTienda, ahora), iniDia = utcDeLocal(fecha, 0, tzTienda);
-        const nivelesObj = o.tipo === "campaign" ? ["campana", ...(esCBO ? ["campana_cbo"] : [])] : ["adset", ...(o.budget ? ["adset_abo"] : []), ...(o.cap ? ["adset_puja"] : [])];
+        const nivelesObj = o.tipo === "ad" ? ["anuncio"] : o.tipo === "campaign" ? ["campana", ...(esCBO ? ["campana_cbo"] : [])] : ["adset", ...(o.budget ? ["adset_abo"] : []), ...(o.cap ? ["adset_puja"] : [])];
         if (st.fecha !== fecha) { Object.assign(st, { fecha, subidas: 0, bajadas: 0 }); sucios.add(n.id); }
         // Punto de partida y piso; un cambio a mano los reemplaza.
         if (o.budget != null) {
@@ -457,10 +545,12 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
           if (st.pujaPuesta == null) { st.pujaPuesta = o.cap; sucios.add(n.id); }
           else if (Math.abs(o.cap - st.pujaPuesta) > 1) { acciones.push({ cuenta: d.c.nombre, cuenta_id: d.c.id, campana: camp.name, campana_id: camp.id, tz: tzTienda, hora_local: hhmm(minutosLocal(ahora, tzTienda)), nivel: o.tipo, id: n.id, nombre: n.name, accion: "manual", antes: st.pujaPuesta, despues: o.cap, regla: "Cambio manual del tope de puja: pasa a ser el nuevo punto de partida", datos: {}, soloRegistro: true, enMoneda: true }); st.pujaPuesta = o.cap; sucios.add(n.id); }
         }
-        const edadH = (ahora - Math.max(Date.parse(n.start_time || "") || 0, Date.parse(n.created_time || "") || 0)) / 3600000;
+        const creado = Math.max(Date.parse(n.start_time || "") || 0, Date.parse(n.created_time || "") || 0);
+        const edadH = (ahora - creado) / 3600000;
+        const codNivel = o.tipo === "campaign" ? "c" : o.tipo === "ad" ? "a" : "s";
         const cpaRef = cpaDe(camp.id);
         const info = infoSets(o.sets);
-        const nombres = [n.name, camp.name].map(s => String(s || "").toUpperCase());
+        const nombres = [n.name, o.tipo === "ad" ? o.set.name : null, camp.name].filter(Boolean).map(s => String(s || "").toUpperCase());
         const porRegla = (rid) => (st.porRegla = st.porRegla || {})[rid] || (st.porRegla[rid] = {});
         // Conjuntos que arrancaron hoy (hora local) y ya pasaron su inicio, todavía no contados por una regla.
         const nuevosHoy = (rid) => o.tipo !== "campaign" ? 0 : o.sets.filter(s => { const ini = Date.parse(s.start_time || s.created_time || ""); return isFinite(ini) && ini <= ahora && hoyEn(tzTienda, ini) === fecha && !(porRegla(rid).contados || {})[s.id]; }).length;
@@ -472,7 +562,8 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
           else if (ventana.startsWith("ultimas_h:")) desde = ahora - parseInt(ventana.slice(10)) * 3600000;
           else if (ventana.startsWith("ultimas_min:")) desde = ahora - parseInt(ventana.slice(12)) * 60000;
           else if (ventana.startsWith("ultimos_dias:")) { desde = ahora - parseInt(ventana.slice(13)) * 86400000; porDia = true; }
-          const b = met(o.tipo === "campaign" ? "c" : "s", n.id, desde, porDia);
+          const vida = ventana === "vida"; if (vida) desde = creado || 0;
+          const b = met(codNivel, n.id, desde, porDia, vida);
           switch (m) {
             case "gasto": return b.gasto; case "ventas": return b.ventas; case "revenue": return b.rev; case "roas": return b.roas;
             case "cpa": return b.ventas ? r2(b.gasto / b.ventas) : null; case "cpa_ref": return cpaRef != null ? r2(cpaRef) : null; case "gasto_en_cpa": return cpaRef ? r2(b.gasto / cpaRef) : null;
@@ -480,6 +571,9 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
             case "edad_horas": return r2(edadH); case "subidas_hoy": return st.subidas || 0; case "bajadas_hoy": return st.bajadas || 0; case "bajadas_total": return st.bajadasTotal || 0;
             case "acciones_hoy": return pr.hoy?.fecha === fecha ? pr.hoy.n || 0 : 0; case "acciones_total": return pr.total || 0;
             case "adsets_nuevos_hoy": return nuevosHoy(r.id); case "hora_local": return minutosLocal(ahora, tzTienda);
+            case "pagos_iniciados": return b.ic; case "costo_por_pago_iniciado": return b.ic ? r2(b.gasto / b.ic) : null;
+            case "clics_unicos": return b.ucl; case "cpc_unico": return b.ucl ? r2(b.gasto / b.ucl) : null;
+            case "ctr_link": return b.im ? r2(b.cl / b.im * 100) : null; case "cpm": return b.im ? r2(b.gasto / b.im * 1000) : null;
             default: return null;
           }
         };
@@ -492,51 +586,53 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
           entradas.push({ metrica: c.metrica, ventana: c.ventana, valor_actual: actual, op: c.op, valor: c.valor, cumple: ok });
           return ok;
         };
-        for (const r of ordenadas) {
-          const a = r.alcance, ev = { regla_id: r.id, regla: r.nombre, objeto: `${o.tipo === "campaign" ? "Campaña" : "Conjunto"} ${n.name}`, id: n.id, cuenta: d.c.nombre };
-          const salta = (motivo) => { if (evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: false, motivo }); };
+        const objTxt = `${o.tipo === "campaign" ? "Campaña" : o.tipo === "ad" ? "Anuncio" : "Conjunto"} ${n.name}`;
+        // Devuelve la acción que haría la regla (o null). soloVer: para detectar choques, sin efectos ni registro.
+        const probar = (r, soloVer) => {
+          const a = r.alcance, ev = { regla_id: r.id, regla: r.nombre, objeto: objTxt, id: n.id, cuenta: d.c.nombre };
+          const salta = (motivo) => { if (!soloVer && evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: false, motivo }); return null; };
           // Alcance y nivel.
-          if (!nivelesObj.includes(r.accion.nivel)) { salta(`nivel ${r.accion.nivel}: no es este objeto`); continue; }
+          if (!nivelesObj.includes(r.accion.nivel)) return salta(`nivel ${r.accion.nivel}: no es este objeto`);
           const cuentaOk = (lista) => lista.some(x => [d.c.id, d.c.id.replace(/^act_/, ""), d.c.nombre].some(v => sinTilde(v) === sinTilde(x)));
-          if (a.cuentas.length && !cuentaOk(a.cuentas)) { salta("fuera de alcance: cuenta"); continue; }
-          if (a.excluir_cuentas.length && cuentaOk(a.excluir_cuentas)) { salta("fuera de alcance: cuenta excluida"); continue; }
-          if (a.paises_tienda.length && !a.paises_tienda.includes(pais)) { salta(`fuera de alcance: país de la tienda (${pais || "desconocido"})`); continue; }
-          if (a.tipo.length && !a.tipo.includes(esCBO ? "CBO" : "ABO")) { salta(`fuera de alcance: es ${esCBO ? "CBO" : "ABO"}`); continue; }
-          if (a.estrategia_puja.length && !a.estrategia_puja.includes(estrategiaDe(o.tipo === "campaign" ? camp : n) || estrategiaDe(camp))) { salta("fuera de alcance: estrategia de puja"); continue; }
-          if (a.campanas.length && !a.campanas.some(x => x === camp.id || sinTilde(x) === sinTilde(camp.name))) { salta("fuera de alcance: campaña"); continue; }
-          if (a.nombre_contiene.length && !a.nombre_contiene.some(x => nombres.some(nm => nm.includes(x.toUpperCase())))) { salta("fuera de alcance: nombre"); continue; }
-          if (a.excluir_nombre_contiene.length && a.excluir_nombre_contiene.some(x => nombres.some(nm => nm.includes(x.toUpperCase())))) { salta("excluida por el nombre"); continue; }
-          if (a.pixeles.length && !a.pixeles.some(x => info.pixel.includes(x))) { salta("fuera de alcance: píxel"); continue; }
-          if (a.fanpages.length && !a.fanpages.some(x => info.fanpage.some(v => sinTilde(v) === sinTilde(x)))) { salta("fuera de alcance: fanpage"); continue; }
-          if (a.dominios.length && !a.dominios.some(x => { const re = comodin(x.toLowerCase().replace(/^www\./, "")); return info.dominio.some(v => re.test(v) || (x.startsWith("*.") && v === x.slice(2))); })) { salta("fuera de alcance: dominio"); continue; }
-          if (a.links.length && !a.links.some(x => { const re = comodin(x); return info.link.some(v => re.test(v)); })) { salta("fuera de alcance: link"); continue; }
+          if (a.cuentas.length && !cuentaOk(a.cuentas)) return salta("fuera de alcance: cuenta");
+          if (a.excluir_cuentas.length && cuentaOk(a.excluir_cuentas)) return salta("fuera de alcance: cuenta excluida");
+          if (a.paises_tienda.length && !a.paises_tienda.includes(pais)) return salta(`fuera de alcance: país de la tienda (${pais || "desconocido"})`);
+          if (a.tipo.length && !a.tipo.includes(esCBO ? "CBO" : "ABO")) return salta(`fuera de alcance: es ${esCBO ? "CBO" : "ABO"}`);
+          if (a.estrategia_puja.length && !a.estrategia_puja.includes(estrategiaDe(o.tipo === "campaign" ? camp : n) || estrategiaDe(camp))) return salta("fuera de alcance: estrategia de puja");
+          if (a.campanas.length && !a.campanas.some(x => x === camp.id || sinTilde(x) === sinTilde(camp.name))) return salta("fuera de alcance: campaña");
+          if (a.nombre_contiene.length && !a.nombre_contiene.some(x => nombres.some(nm => nm.includes(x.toUpperCase())))) return salta("fuera de alcance: nombre");
+          if (a.excluir_nombre_contiene.length && a.excluir_nombre_contiene.some(x => nombres.some(nm => nm.includes(x.toUpperCase())))) return salta("excluida por el nombre");
+          if (a.pixeles.length && !a.pixeles.some(x => info.pixel.includes(x))) return salta("fuera de alcance: píxel");
+          if (a.fanpages.length && !a.fanpages.some(x => info.fanpage.some(v => sinTilde(v) === sinTilde(x)))) return salta("fuera de alcance: fanpage");
+          if (a.dominios.length && !a.dominios.some(x => { const re = comodin(x.toLowerCase().replace(/^www\./, "")); return info.dominio.some(v => re.test(v) || (x.startsWith("*.") && v === x.slice(2))); })) return salta("fuera de alcance: dominio");
+          if (a.links.length && !a.links.some(x => { const re = comodin(x); return info.link.some(v => re.test(v)); })) return salta("fuera de alcance: link");
           // Edad, horario y ventanas excluidas.
-          if (r.limites.min_edad_horas && edadH < r.limites.min_edad_horas) { salta(`arrancó hace ${r2(edadH)} h (< ${r.limites.min_edad_horas})`); continue; }
+          if (r.limites.min_edad_horas && edadH < r.limites.min_edad_horas) return salta(`arrancó hace ${r2(edadH)} h (< ${r.limites.min_edad_horas})`);
           const tzR = r.horario.zona === "pais_tienda" ? tzTienda : r.horario.zona === "cuenta" ? d.tzC : r.horario.zona;
           const mLoc = minutosLocal(ahora, tzR);
-          if (!enVentana(mLoc, aMin(r.horario.desde, 0), aMin(r.horario.hasta, 1440))) { salta(`fuera de horario (${hhmm(mLoc)} en ${tzR})`); continue; }
+          if (!enVentana(mLoc, aMin(r.horario.desde, 0), aMin(r.horario.hasta, 1440))) return salta(`fuera de horario (${hhmm(mLoc)} en ${tzR})`);
           const mArt = minutosLocal(ahora, ART);
-          if (r.horario.excluir_ventanas_arg.some(([x, y]) => enVentana(mArt, aMin(x, 0), aMin(y, 0)))) { salta(`ventana excluida (${hhmm(mArt)} hora Argentina)`); continue; }
+          if (r.horario.excluir_ventanas_arg.some(([x, y]) => enVentana(mArt, aMin(x, 0), aMin(y, 0)))) return salta(`ventana excluida (${hhmm(mArt)} hora Argentina)`);
           // Límites de repetición.
           const pr = porRegla(r.id);
-          if (r.limites.una_vez_por_objeto && pr.hecho) { salta("ya se aplicó una vez a este objeto"); continue; }
-          if (pr.congelado === fecha) { salta("congelada por hoy"); continue; }
-          if (r.limites.congelar_si) { const e = []; if (evalCond(r.limites.congelar_si, r, e)) { pr.congelado = fecha; sucios.add(n.id); salta(`se congela por hoy: ${e.map(x => `${x.metrica} ${x.valor_actual}`).join(", ")}`); continue; } }
-          if (r.limites.espera_min_misma_accion && pr.ult && ahora - pr.ult < r.limites.espera_min_misma_accion * 60000 - 90000) { salta(`esperando ${r.limites.espera_min_misma_accion} min desde la última acción`); continue; }
-          if (r.limites.max_por_dia && pr.hoy?.fecha === fecha && (pr.hoy.n || 0) >= r.limites.max_por_dia) { salta(`ya hizo ${pr.hoy.n} hoy (máximo ${r.limites.max_por_dia})`); continue; }
+          if (r.limites.una_vez_por_objeto && pr.hecho) return salta("ya se aplicó una vez a este objeto");
+          if (pr.congelado === fecha) return salta("congelada por hoy");
+          if (r.limites.congelar_si) { const e = []; if (evalCond(r.limites.congelar_si, r, e)) { if (!soloVer) { pr.congelado = fecha; sucios.add(n.id); } return salta(`se congela por hoy: ${e.map(x => `${x.metrica} ${x.valor_actual}`).join(", ")}`); } }
+          if (r.limites.espera_min_misma_accion && pr.ult && ahora - pr.ult < r.limites.espera_min_misma_accion * 60000 - 90000) return salta(`esperando ${r.limites.espera_min_misma_accion} min desde la última acción`);
+          if (r.limites.max_por_dia && pr.hoy?.fecha === fecha && (pr.hoy.n || 0) >= r.limites.max_por_dia) return salta(`ya hizo ${pr.hoy.n} hoy (máximo ${r.limites.max_por_dia})`);
           // Condiciones.
           const entradas = [];
-          if (!evalCond(r.condiciones, r, entradas)) { if (evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: false, motivo: "condiciones no cumplidas", entradas }); continue; }
+          if (!evalCond(r.condiciones, r, entradas)) { if (!soloVer && evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: false, motivo: "condiciones no cumplidas", entradas }); return null; }
           // Acción.
           const ac = r.accion; let act = null, calculo = "";
-          const base = { cuenta: d.c.nombre, cuenta_id: d.c.id, campana: camp.name, campana_id: camp.id, tz: tzTienda, hora_local: hhmm(mLoc), tok: d.c.tokEdita, nivel: o.tipo, id: n.id, nombre: n.name, regla_id: r.id, regla: r.nombre, datos: { entradas, cpa_ref: cpaRef != null ? r2(cpaRef) : null, presupuesto: o.budget != null && kUsd ? r2(o.budget / 100 / kUsd) : null, piso: st.piso != null && kUsd ? r2(st.piso / 100 / kUsd) : null, puja: o.cap != null && kUsd ? r2(o.cap / 100 / kUsd) : null } };
+          const base = { cuenta: d.c.nombre, cuenta_id: d.c.id, campana: camp.name, campana_id: camp.id, tz: tzTienda, hora_local: hhmm(mLoc), tok: d.c.tokEdita, nivel: o.tipo, id: n.id, nombre: n.name, regla_id: r.id, regla: r.nombre, datos: { entradas, ...(o.tipo === "ad" ? { conjunto: o.set.name, conjunto_id: o.set.id, ventas_cruce: met("a", n.id, creado || 0, false, false).porCruce } : {}), cpa_ref: cpaRef != null ? r2(cpaRef) : null, presupuesto: o.budget != null && kUsd ? r2(o.budget / 100 / kUsd) : null, piso: st.piso != null && kUsd ? r2(st.piso / 100 / kUsd) : null, puja: o.cap != null && kUsd ? r2(o.cap / 100 / kUsd) : null } };
           if (ac.tipo === "pausar") { act = { ...base, accion: "pausar", antes: "ACTIVE", despues: "PAUSED" }; calculo = "pausar"; }
           else {
-            if (!kUsd) { salta("sin cotización de la moneda de la cuenta"); continue; }
+            if (!kUsd) return salta("sin cotización de la moneda de la cuenta");
             const esPuja = ac.tipo.startsWith("puja"), actual = esPuja ? o.cap : o.budget;
             let monto = ac.valor === "cpa" ? cpaRef : ac.valor === "front_ticket" ? ticketPrincipal : Number(ac.valor);
-            if (monto == null || !isFinite(monto)) { salta(`no hay ${ac.valor === "cpa" ? "CPA de referencia" : "ticket del producto principal"}`); continue; }
-            let mult = 1; if (ac.multiplicar_por === "adsets_nuevos_hoy") { mult = nuevosHoy(r.id); if (!mult) { salta("sin conjuntos nuevos hoy"); continue; } }
+            if (monto == null || !isFinite(monto)) return salta(`no hay ${ac.valor === "cpa" ? "CPA de referencia" : "ticket del producto principal"}`);
+            let mult = 1; if (ac.multiplicar_por === "adsets_nuevos_hoy") { mult = nuevosHoy(r.id); if (!mult) return salta("sin conjuntos nuevos hoy"); }
             let nv = ac.tipo.endsWith("_pct") ? Math.round(actual * (1 + monto / 100)) : actual + Math.round(monto * mult * kUsd * 100);
             calculo = ac.tipo.endsWith("_pct") ? `${r2(actual / 100)} ${monto > 0 ? "+" : "−"} ${Math.abs(monto)} % = ${r2(nv / 100)}` : `${r2(actual / 100)} ${monto > 0 ? "+" : "−"} ${r2(Math.abs(monto) * kUsd)}${mult !== 1 ? ` × ${mult}` : ""} = ${r2(nv / 100)}`;
             if (!esPuja) {
@@ -545,7 +641,7 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
               if (r.limites.tope_pct_dia && st.piso != null) { const tope = Math.round(st.piso * (1 + r.limites.tope_pct_dia / 100)); if (nv > tope) { calculo += ` → tope ${r2(tope / 100)}`; nv = tope; } }
             }
             nv = Math.max(1, nv);
-            if (nv === actual) { if (evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: false, motivo: `sin cambio por el límite (${calculo})`, entradas }); continue; }
+            if (nv === actual) { if (!soloVer && evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: false, motivo: `sin cambio por el límite (${calculo})`, entradas }); return null; }
             act = { ...base, accion: esPuja ? "puja" : "presupuesto", campo: esPuja ? "bid_amount" : "daily_budget", antes: actual, despues: nv, enMoneda: true };
           }
           act.calculo = calculo;
@@ -556,9 +652,46 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
             if (act.accion === "puja") st.pujaPuesta = act.despues;
             sucios.add(n.id);
           };
-          if (evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: true, entradas, calculo, accion: act.accion });
-          acciones.push(act);
-          break; // una acción por objeto y vuelta
+          act.prioridad = r.prioridad; act.ev = { ...ev, entradas, calculo };
+          return act;
+        };
+        let gana = null;
+        for (const r of ordenadas) {
+          if (!gana) {
+            const act = probar(r, false);
+            if (!act) continue;
+            const ev = act.ev; delete act.ev;
+            // Subidas frenadas: en esta vuelta se pausó un anuncio de este conjunto o campaña.
+            const bloq = act.accion !== "pausar" && sentido(act) === "subir" && (pausaEnSet.has(n.id) || pausaEnCamp.has(n.id) || (o.tipo === "adset" && pausaEnCamp.has(camp.id)));
+            if (bloq) {
+              const motivo = "bloqueada: en esta vuelta se pausó un anuncio de este conjunto/campaña (no se sube en la misma vuelta)";
+              if (evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: false, motivo, entradas: ev.entradas });
+              conflictos.push({ tipo: "anuncio_pausado", objeto: objTxt, id: n.id, regla: r.nombre, regla_id: r.id, motivo });
+              acciones.push({ ...act, accion: "bloqueada_por_pausa_de_anuncio", regla: `${r.nombre} (no se subió: se pausó un anuncio de este conjunto/campaña en esta vuelta)`, soloRegistro: true, enMoneda: false, antes: null, despues: null });
+              continue;
+            }
+            // El último anuncio activo del conjunto no se pausa: solo aviso.
+            if (o.tipo === "ad" && r.limites.no_ultimo_activo && (activosPorSet[o.set.id] || 0) <= 1) {
+              const motivo = "es el último anuncio activo del conjunto: no se pausa (no_ultimo_activo), queda el aviso";
+              if (evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: false, motivo, entradas: ev.entradas });
+              const pa = porRegla(r.id); if (pa.aviso === fecha) continue; // un aviso por día y anuncio
+              pa.aviso = fecha; sucios.add(n.id);
+              acciones.push({ ...act, accion: "aviso", regla: `${r.nombre}: ${motivo}`, soloRegistro: true, antes: null, despues: null });
+              continue;
+            }
+            if (evaluaciones.length < 400) evaluaciones.push({ ...ev, aplica: true });
+            if (o.tipo === "ad") { activosPorSet[o.set.id] = (activosPorSet[o.set.id] || 0) - 1; pausaEnSet.add(o.set.id); pausaEnCamp.add(camp.id); }
+            acciones.push(act); gana = act;
+            continue;
+          }
+          // Ya actuó una regla sobre este objeto: si otra de menor prioridad haría lo contrario, queda bloqueada por conflicto.
+          const otra = probar(r, true);
+          if (!otra || sentido(otra) === sentido(gana)) continue;
+          const motivo = `bloqueada por conflicto con "${gana.regla}" (prioridad ${gana.prioridad}, ${sentido(gana)}): esta regla quería ${sentido(otra)}`;
+          if (evaluaciones.length < 400) evaluaciones.push({ regla_id: r.id, regla: r.nombre, objeto: objTxt, id: n.id, cuenta: d.c.nombre, aplica: false, motivo });
+          const yaAvisado = (st.conf = st.conf || {})[r.id] === fecha; st.conf[r.id] = fecha; sucios.add(n.id);
+          conflictos.push({ tipo: "choque_de_reglas", objeto: objTxt, id: n.id, gana: gana.regla, gana_regla_id: gana.regla_id, gana_prioridad: gana.prioridad, gana_accion: sentido(gana), bloqueada: r.nombre, bloqueada_regla_id: r.id, bloqueada_prioridad: r.prioridad, bloqueada_accion: sentido(otra) });
+          if (!yaAvisado || prueba) acciones.push({ ...otra, ev: undefined, accion: "bloqueada_por_conflicto", regla: `${r.nombre} (bloqueada por conflicto con "${gana.regla}")`, soloRegistro: true, enMoneda: false, antes: null, despues: null });
         }
       }
     }
@@ -583,6 +716,7 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
       simulado: simular && !a.soloRegistro, ok, error };
     if (prueba) (vuelta.acciones = vuelta.acciones || []).push(fila); else await logRef.add(fila).catch(() => {});
   }
+  if (conflictos.length) vuelta.conflictos = conflictos.slice(0, 200);
   if (prueba) vuelta.evaluaciones = evaluaciones;
   else await Promise.all([...sucios].map(id => uRef.collection("meta_escala_estado").doc(id).set(EST[id], { merge: true }).catch(() => {})));
   vuelta.ultima_venta = V.ultima ? new Date(V.ultima).toISOString() : null;

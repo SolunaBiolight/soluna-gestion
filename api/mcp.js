@@ -41,7 +41,7 @@ import { getValidMLToken } from "./integrations.js";
 import { snapshotMargenes, snapshotEnvios, snapshotStock, snapshotCuentas, estadoConfiguracion } from "./_snapshot.js";
 import { gadsCuentas, gadsReporteCampanas } from "./google-ads.js";
 import { ttReporteCampanas } from "./tiktok-ads.js";
-import { esDigital, LOGICA_MOTOR, ESQUEMA, validarRegla, textoRegla, leerReglas, actualizarIndice, correrReglas } from "./_reglas.js";
+import { esDigital, LOGICA_MOTOR, ESQUEMA, PLANTILLAS, validarRegla, textoRegla, leerReglas, actualizarIndice, correrReglas } from "./_reglas.js";
 import { porHora as impPorHora, metricasDigitales, utmAtribucion, leerIndiceUtm, construirIndiceUtm, fxPorUsd, zonaDe, utcDeLocal } from "./impultienda.js";
 
 const ORIGINS = ["https://www.growithapp.com", "https://soluna-gestion.vercel.app"];
@@ -1192,10 +1192,10 @@ const TOOLS = [
     { type: "object", properties: { ...CLIENTE_OPC, regla_id: { type: "string" } }, required: ["regla_id"], additionalProperties: false },
     { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }),
   tool("reglas_listar", "Listar las reglas de escala automática",
-    "Todas las reglas del cliente: regla_id, JSON, texto legible, estado (activa/pausada), versión, quién la creó y cuándo; el estado global del motor (activo / simulación); el ESQUEMA (métricas, ventanas, operadores, acciones, niveles, ejemplo) y la lógica del motor paso a paso. Es exactamente lo que el motor corre.",
+    "Todas las reglas del cliente: regla_id, JSON, texto legible, estado (activa/pausada), versión, quién la creó y cuándo; el estado global del motor (activo / simulación); el ESQUEMA (métricas, ventanas, operadores, acciones, niveles —campaña, conjunto y anuncio—, ejemplo), la lógica del motor paso a paso (incluida la anticontradicción) y las plantillas sugeridas (poda de anuncios sin pagos iniciados / sin ventas, desactivadas). Es exactamente lo que el motor corre.",
     { type: "object", properties: { ...CLIENTE_OPC }, additionalProperties: false }),
   tool("reglas_simular", "Simular qué haría una regla ahora",
-    "Corre el motor AHORA con los datos actuales, en simulación y sin guardar nada, solo con la regla indicada (regla_id de una guardada, o un JSON sin guardar) o con todas las activas si no se indica ninguna. Devuelve por cada campaña/conjunto si la regla aplica o no y por qué (alcance, horario, límites, condiciones con los valores actuales de cada métrica), y las acciones que haría con su cálculo. Usala antes de crear o activar una regla.",
+    "Corre el motor AHORA con los datos actuales, en simulación y sin guardar nada, con la regla indicada (regla_id de una guardada, o un JSON sin guardar) JUNTO con las demás reglas activas, para mostrar los conflictos (choques de subir/bajar con otra regla: gana la de prioridad menor; subidas frenadas porque se pausa un anuncio del conjunto en la misma vuelta), o con todas las activas si no se indica ninguna. Devuelve (solo lo de esa regla) por cada campaña/conjunto/anuncio si aplica o no y por qué (alcance, horario, límites, condiciones con los valores actuales de cada métrica), las acciones que haría con su cálculo, 'conflictos' y 'cruce_anuncios' (cómo se cruzaron las ventas con los anuncios por utm_content). Usala antes de crear o activar una regla.",
     { type: "object", properties: { ...CLIENTE_OPC, regla_id: { type: "string" }, regla: { type: "object", description: "La regla en JSON (ver reglas_listar → esquema): {nombre, prioridad, activa, alcance, horario, condiciones, accion, limites}." }, momento: { type: "string", description: "Opcional: fecha-hora ISO (UTC) para evaluar como si fuera ese momento (las métricas siguen siendo las actuales)." } }, additionalProperties: false }),
   tool("reglas_ejecuciones", "Registro de vueltas y acciones de las reglas",
     "Cada vuelta de 15 min entre desde y hasta (fechas en hora Argentina; default hoy): hora, campañas evaluadas, ok / saltada (motivo) / errores (una vuelta con errores no actúa), y cada acción tomada o simulada con la regla que se cumplió, las métricas usadas con sus valores (entradas), el cálculo, antes/después, hora local y zona. Filtros: campana_id, regla_id.",
@@ -1430,7 +1430,10 @@ async function runTool(db, uid, name, args, origin, grantId) {
     const validar = (x) => { const v = validarRegla(x); if (!v.ok) throw new Error("la regla no cumple el esquema: " + v.errores.join(" | ")); return v.regla; };
     const vista = (d) => ({ regla_id: d.id, estado: d.activa === false ? "pausada" : "activa", texto: textoRegla(d), regla: Object.fromEntries(Object.entries(d).filter(([k]) => !["id", "texto_original", "version", "creada_por", "creada", "actualizada"].includes(k))), texto_original: d.texto_original || null, version: d.version || 1, creada_por: d.creada_por || null, creada: d.creada || null, actualizada: d.actualizada || null });
     const motor = async () => { const cfg = (await uRef.collection("meta_escala").doc("cfg").get()).data() || {}; const rs = await leerReglas(db, uid); return { activo: cfg.activo !== false, simulacion: !!cfg.simular, reglas: rs.length, reglas_activas: rs.filter(r => r.activa !== false).length, corre: cfg.activo !== false && rs.some(r => r.activa !== false), proxima_vuelta: "el próximo cuarto de hora (:00 :15 :30 :45)" }; };
-    const simular = async (reglas, momento) => { const ahora = momento && isFinite(Date.parse(momento)) ? Date.parse(momento) : Date.now(); const v = await correrReglas(db, uid, { ahora, forzar: true, prueba: true, reglasOverride: reglas }); return { momento_utc: new Date(ahora).toISOString(), saltada: v.saltada, errores: v.errores, campanas_evaluadas: v.evaluadas, acciones: v.acciones || [], evaluaciones: v.evaluaciones || [] }; };
+    const simular = async (reglas, momento) => { const ahora = momento && isFinite(Date.parse(momento)) ? Date.parse(momento) : Date.now(); const v = await correrReglas(db, uid, { ahora, forzar: true, prueba: true, reglasOverride: reglas }); const solo = (reglas || []).find(r => r._nueva)?.id; const deEsta = (x) => !solo || x.regla_id === solo || x.gana_regla_id === solo || x.bloqueada_regla_id === solo;
+      return { momento_utc: new Date(ahora).toISOString(), saltada: v.saltada, errores: v.errores, campanas_evaluadas: v.evaluadas, acciones: (v.acciones || []).filter(deEsta), evaluaciones: (v.evaluaciones || []).filter(deEsta), conflictos: (v.conflictos || []).filter(deEsta), cruce_anuncios: v.cruce_anuncios || null }; };
+    // La regla nueva se simula JUNTO con las activas: así se ven los choques (quién gana por prioridad) antes de crearla.
+    const conLasActivas = async (nueva) => [...(await leerReglas(db, uid)).filter(r => r.activa !== false && r.id !== nueva.id), { ...nueva, activa: true, _nueva: true }];
     if (name === "reglas_crear") {
       await soloDigital();
       const regla = validar(args.regla);
@@ -1438,7 +1441,7 @@ async function runTool(db, uid, name, args, origin, grantId) {
       await ref.set({ regla, texto_original: String(args.texto_original || "").slice(0, 12000) || null, version: 1, creada_por: "claude", creada: ahoraIso, actualizada: ahoraIso, grantId: grantId || null });
       await actualizarIndice(db, uid);
       const d = { id: ref.id, ...regla, texto_original: args.texto_original || null, version: 1, creada_por: "claude", creada: ahoraIso, actualizada: ahoraIso };
-      return { fecha_hora_actual: fecha, ok: true, regla: vista(d), motor: await motor(), simulacion_ahora: args.simular_ahora === false ? null : await simular([d]) };
+      return { fecha_hora_actual: fecha, ok: true, regla: vista(d), motor: await motor(), simulacion_ahora: args.simular_ahora === false ? null : await simular(await conLasActivas(d)) };
     }
     if (name === "reglas_editar") {
       await soloDigital();
@@ -1465,12 +1468,12 @@ async function runTool(db, uid, name, args, origin, grantId) {
     }
     if (name === "reglas_listar") {
       const rs = await leerReglas(db, uid);
-      return { fecha_hora_actual: fecha, motor: await motor(), reglas: rs.map(vista), esquema: ESQUEMA, logica_del_motor: LOGICA_MOTOR };
+      return { fecha_hora_actual: fecha, motor: await motor(), reglas: rs.map(vista), esquema: ESQUEMA, logica_del_motor: LOGICA_MOTOR, plantillas_sugeridas: PLANTILLAS.map(p => ({ ...p, texto: textoRegla(validarRegla(p).regla) })), nota_plantillas: "Plantillas desactivadas: cambiá X / Y (gasto de vida) y creala con reglas_crear (activa:true)." };
     }
     if (name === "reglas_simular") {
       let reglas = null;
-      if (args.regla) reglas = [{ id: "sin_guardar", ...validar(args.regla) }];
-      else if (args.regla_id) { const d = (await leerReglas(db, uid)).find(r => r.id === String(args.regla_id)); if (!d) throw new Error("no existe esa regla_id."); reglas = [{ ...d, activa: true }]; }
+      if (args.regla) reglas = await conLasActivas({ id: "sin_guardar", ...validar(args.regla) });
+      else if (args.regla_id) { const d = (await leerReglas(db, uid)).find(r => r.id === String(args.regla_id)); if (!d) throw new Error("no existe esa regla_id."); reglas = await conLasActivas(d); }
       return { fecha_hora_actual: fecha, ...(await simular(reglas, args.momento)), nota: "Simulación: no se tocó Meta ni se guardó nada." };
     }
     if (name === "reglas_ejecuciones") {

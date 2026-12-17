@@ -36098,23 +36098,24 @@ function MetaPublisher({ T, metaApi, accId, cur, tokenDead, uid: uidProp }) {
 // Las reglas son JSON que escribe el asistente de IA del usuario por el conector (reglas_crear / reglas_editar).
 // Acá solo se MUESTRAN (texto legible + JSON), se prenden/apagan en bloque, se simulan y se ve el registro.
 // Formulario simple para armar una regla desde la pantalla (sin JSON): acción + condiciones + alcance + límites.
-const RG_METRICAS=[["ventas","Ventas"],["gasto","Gasto (USD)"],["roas","ROAS"],["cpa","CPA (USD)"],["revenue","Facturado (USD)"],["edad_horas","Horas desde que arrancó"],["presupuesto","Presupuesto (USD)"]];
-const RG_VENTANAS=[["hoy_local","hoy"],["ultimas_h:6","últimas 6 h"],["ultimas_h:24","últimas 24 h"],["ultimos_dias:3","últimos 3 días"],["ultimos_dias:7","últimos 7 días"],["desde_ultima_accion","desde la última acción"]];
+const RG_METRICAS=[["ventas","Ventas"],["gasto","Gasto (USD)"],["roas","ROAS"],["cpa","CPA (USD)"],["revenue","Facturado (USD)"],["pagos_iniciados","Pagos iniciados (píxel)"],["costo_por_pago_iniciado","Costo por pago iniciado (USD)"],["clics_unicos","Clics únicos en el enlace"],["cpc_unico","CPC único (USD)"],["ctr_link","CTR del enlace (%)"],["cpm","CPM (USD)"],["edad_horas","Horas desde que arrancó"],["presupuesto","Presupuesto (USD)"]];
+const RG_VENTANAS=[["vida","de vida (desde que se creó)"],["hoy_local","hoy"],["ultimas_h:6","últimas 6 h"],["ultimas_h:24","últimas 24 h"],["ultimos_dias:3","últimos 3 días"],["ultimos_dias:7","últimos 7 días"],["desde_ultima_accion","desde la última acción"]];
 const RG_OPS=[">=",">","<=","<","==","!="];
 function reglaVacia(){ return { nombre:"", activa:true, accion:{tipo:"presupuesto_pct",valor:20,nivel:"campana_cbo"}, condiciones:[{metrica:"roas",ventana:"ultimos_dias:3",op:">=",valor:2},{metrica:"ventas",ventana:"ultimos_dias:3",op:">=",valor:5}], alcance:{cuentas:[],tipo:["CBO"],nombre_contiene:"",excluir_nombre_contiene:"[MANUAL]"}, horario:{desde:"06:00",hasta:"22:00"}, limites:{espera_min_misma_accion:1440,max_por_dia:1,min_edad_horas:48,tope_pct_dia:0,una_vez_por_objeto:false} }; }
-function reglaAForm(r){ const conds=r.condiciones?.y?r.condiciones.y.filter(c=>c.metrica):r.condiciones?.metrica?[r.condiciones]:[]; return { nombre:r.nombre||"", activa:r.activa!==false, accion:{tipo:r.accion?.tipo||"presupuesto_pct",valor:typeof r.accion?.valor==="number"?Math.abs(r.accion.valor):20,nivel:r.accion?.nivel||"campana_cbo",bajar:(r.accion?.valor||0)<0}, condiciones:conds.map(c=>({metrica:c.metrica,ventana:c.ventana||"hoy_local",op:c.op,valor:c.valor})), alcance:{cuentas:r.alcance?.cuentas||[],tipo:r.alcance?.tipo?.length===1?r.alcance.tipo:["CBO"],nombre_contiene:(r.alcance?.nombre_contiene||[]).join(", "),excluir_nombre_contiene:(r.alcance?.excluir_nombre_contiene||[]).join(", ")}, horario:{desde:r.horario?.desde||"00:00",hasta:r.horario?.hasta||"24:00"}, limites:{espera_min_misma_accion:r.limites?.espera_min_misma_accion||0,max_por_dia:r.limites?.max_por_dia||0,min_edad_horas:r.limites?.min_edad_horas??24,tope_pct_dia:r.limites?.tope_pct_dia||0,una_vez_por_objeto:!!r.limites?.una_vez_por_objeto} }; }
+function reglaAForm(r){ const conds=r.condiciones?.y?r.condiciones.y.filter(c=>c.metrica):r.condiciones?.metrica?[r.condiciones]:[]; return { nombre:r.nombre||"", activa:r.activa!==false, accion:{tipo:r.accion?.tipo||"presupuesto_pct",valor:typeof r.accion?.valor==="number"?Math.abs(r.accion.valor):20,nivel:r.accion?.nivel||"campana_cbo",bajar:(r.accion?.valor||0)<0}, condiciones:conds.map(c=>({metrica:c.metrica,ventana:c.ventana||"hoy_local",op:c.op,valor:c.valor})), alcance:{cuentas:r.alcance?.cuentas||[],tipo:r.accion?.nivel==="anuncio"?["AD"]:r.alcance?.tipo?.length===1?r.alcance.tipo:["CBO"],nombre_contiene:(r.alcance?.nombre_contiene||[]).join(", "),excluir_nombre_contiene:(r.alcance?.excluir_nombre_contiene||[]).join(", ")}, horario:{desde:r.horario?.desde||"00:00",hasta:r.horario?.hasta||"24:00"}, limites:{espera_min_misma_accion:r.limites?.espera_min_misma_accion||0,max_por_dia:r.limites?.max_por_dia||0,min_edad_horas:r.limites?.min_edad_horas??24,tope_pct_dia:r.limites?.tope_pct_dia||0,una_vez_por_objeto:!!r.limites?.una_vez_por_objeto,no_ultimo_activo:!!r.limites?.no_ultimo_activo} }; }
 function formARegla(f,prioridad){
   const lista=(s)=>String(s||"").split(",").map(x=>x.trim()).filter(Boolean);
-  const esPausa=f.accion.tipo==="pausar", esBajar=f.accion.tipo==="bajar";
+  const enAd=f.alcance.tipo[0]==="AD";
+  const esPausa=enAd||f.accion.tipo==="pausar", esBajar=!enAd&&f.accion.tipo==="bajar";
   const tipo=esPausa?"pausar":"presupuesto_pct";
-  const nivel=esPausa?(f.alcance.tipo[0]==="ABO"?"adset":"campana"):(f.alcance.tipo[0]==="ABO"?"adset_abo":"campana_cbo");
+  const nivel=enAd?"anuncio":esPausa?(f.alcance.tipo[0]==="ABO"?"adset":"campana"):(f.alcance.tipo[0]==="ABO"?"adset_abo":"campana_cbo");
   const valor=esPausa?undefined:(esBajar?-1:1)*Math.abs(Number(f.accion.valor)||0);
   return { nombre:f.nombre.trim(), prioridad, activa:f.activa!==false,
-    alcance:{ cuentas:f.alcance.cuentas, tipo:f.alcance.tipo, nombre_contiene:lista(f.alcance.nombre_contiene), excluir_nombre_contiene:lista(f.alcance.excluir_nombre_contiene) },
+    alcance:{ cuentas:f.alcance.cuentas, tipo:enAd?[]:f.alcance.tipo, nombre_contiene:lista(f.alcance.nombre_contiene), excluir_nombre_contiene:lista(f.alcance.excluir_nombre_contiene) },
     horario:{ zona:"pais_tienda", desde:f.horario.desde, hasta:f.horario.hasta },
     condiciones:f.condiciones.length?{y:f.condiciones.map(c=>({metrica:c.metrica,ventana:c.ventana,op:c.op,valor:Number(c.valor)}))}:null,
     accion:{ tipo, nivel, ...(esPausa?{}:{valor}) },
-    limites:{ espera_min_misma_accion:Number(f.limites.espera_min_misma_accion)||0, max_por_dia:Number(f.limites.max_por_dia)||0, min_edad_horas:Number(f.limites.min_edad_horas)||0, tope_pct_dia:Number(f.limites.tope_pct_dia)||0, una_vez_por_objeto:!!f.limites.una_vez_por_objeto, ...(esBajar?{piso:null}:{}) } };
+    limites:{ espera_min_misma_accion:Number(f.limites.espera_min_misma_accion)||0, max_por_dia:Number(f.limites.max_por_dia)||0, min_edad_horas:Number(f.limites.min_edad_horas)||0, tope_pct_dia:Number(f.limites.tope_pct_dia)||0, una_vez_por_objeto:!!f.limites.una_vez_por_objeto, no_ultimo_activo:enAd&&!!f.limites.no_ultimo_activo, ...(esBajar?{piso:null}:{}) } };
 }
 function FormRegla({T, inicial, cuentas, onGuardar, onCancelar, busy}) {
   const [f,setF]=useState(inicial);
@@ -36123,8 +36124,9 @@ function FormRegla({T, inicial, cuentas, onGuardar, onCancelar, busy}) {
   const sel={...inp,cursor:"pointer"};
   const lab={fontSize:11,fontWeight:700,color:T.textSm,textTransform:"uppercase",letterSpacing:.4,marginBottom:6};
   const bloque={padding:12,border:`1px solid ${T.border}`,borderRadius:10,background:T.bgSoft||T.bg};
-  const esPausa=f.accion.tipo==="pausar";
-  const tipoAcc=f.accion.tipo==="pausar"?"pausar":f.accion.tipo==="bajar"?"bajar":"subir";
+  const enAd=f.alcance.tipo[0]==="AD";
+  const esPausa=enAd||f.accion.tipo==="pausar";
+  const tipoAcc=esPausa?"pausar":f.accion.tipo==="bajar"?"bajar":"subir";
   const setTipo=(t)=>setF(p=>({...p,accion:{...p.accion,tipo:t==="subir"?"presupuesto_pct":t}}));
   const toggleCta=(id)=>up("alcance.cuentas",f.alcance.cuentas.includes(id)?f.alcance.cuentas.filter(x=>x!==id):[...f.alcance.cuentas,id]);
   return (
@@ -36136,10 +36138,10 @@ function FormRegla({T, inicial, cuentas, onGuardar, onCancelar, busy}) {
       <div style={bloque}>
         <div style={lab}>Qué hace</div>
         <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
-          {[["subir","Subir presupuesto"],["bajar","Bajar presupuesto"],["pausar","Pausar"]].map(([v,l])=><button key={v} onClick={()=>setTipo(v)} style={{...inp,cursor:"pointer",fontWeight:600,background:tipoAcc===v?T.accentSolid:T.surface,color:tipoAcc===v?"#fff":T.text,borderColor:tipoAcc===v?T.accentSolid:T.border}}>{l}</button>)}
+          {[["subir","Subir presupuesto"],["bajar","Bajar presupuesto"],["pausar","Pausar"]].filter(([v])=>!enAd||v==="pausar").map(([v,l])=><button key={v} onClick={()=>setTipo(v)} style={{...inp,cursor:"pointer",fontWeight:600,background:tipoAcc===v?T.accentSolid:T.surface,color:tipoAcc===v?"#fff":T.text,borderColor:tipoAcc===v?T.accentSolid:T.border}}>{l}</button>)}
           {!esPausa&&<><input type="number" min={1} max={100} value={f.accion.valor} onChange={e=>up("accion.valor",e.target.value)} style={{...inp,width:70}}/><span style={{fontSize:12,color:T.textMd}}>% por vez</span></>}
           <span style={{fontSize:12,color:T.textMd,marginLeft:4}}>en</span>
-          <select value={f.alcance.tipo[0]||"CBO"} onChange={e=>up("alcance.tipo",[e.target.value])} style={sel}><option value="CBO">campañas CBO</option><option value="ABO">conjuntos ABO</option></select>
+          <select value={f.alcance.tipo[0]||"CBO"} onChange={e=>up("alcance.tipo",[e.target.value])} style={sel}><option value="CBO">campañas CBO</option><option value="ABO">conjuntos ABO</option><option value="AD">anuncios</option></select>
         </div>
       </div>
       <div style={bloque}>
@@ -36153,7 +36155,7 @@ function FormRegla({T, inicial, cuentas, onGuardar, onCancelar, busy}) {
             <Btn T={T} variant="ghost" size="sm" onClick={()=>up("condiciones",f.condiciones.filter((_,j)=>j!==i))}>✕</Btn>
           </div>))}
         <Btn T={T} variant="secondary" size="sm" onClick={()=>up("condiciones",[...f.condiciones,{metrica:"ventas",ventana:"hoy_local",op:">=",valor:1}])}>+ Agregar condición</Btn>
-        <div style={{fontSize:11,color:T.textSm,marginTop:8}}>Ventas, facturado, ROAS y CPA son los reales de Growith (Impultienda por UTM), no los de Meta. Montos en USD.</div>
+        <div style={{fontSize:11,color:T.textSm,marginTop:8}}>Ventas, facturado, ROAS y CPA son los reales de Growith (Impultienda por UTM), no los de Meta. Pagos iniciados, clics, CTR y CPM salen de Meta. Montos en USD. Los clics únicos (y el CPC único) solo existen en "de vida" y en ventanas de días.{enAd?" En anuncios, las ventas se cruzan por utm_content: el id del anuncio ({{ad.id}}), su nombre o su primera palabra.":""}</div>
       </div>
       <div style={bloque}>
         <div style={lab}>Dónde aplica</div>
@@ -36172,7 +36174,8 @@ function FormRegla({T, inicial, cuentas, onGuardar, onCancelar, busy}) {
           <label>Horas mínimas desde que arrancó<input type="number" min={0} value={f.limites.min_edad_horas} onChange={e=>up("limites.min_edad_horas",e.target.value)} style={{...inp,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
           {tipoAcc==="subir"&&<label>Tope de suba por día (% sobre el piso, 0 = sin tope)<input type="number" min={0} value={f.limites.tope_pct_dia} onChange={e=>up("limites.tope_pct_dia",e.target.value)} style={{...inp,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>}
         </div>
-        <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:T.text,marginTop:10}}><input type="checkbox" checked={f.limites.una_vez_por_objeto} onChange={e=>up("limites.una_vez_por_objeto",e.target.checked)}/> Una sola vez por campaña</label>
+        <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:T.text,marginTop:10}}><input type="checkbox" checked={f.limites.una_vez_por_objeto} onChange={e=>up("limites.una_vez_por_objeto",e.target.checked)}/> Una sola vez por {enAd?"anuncio":"campaña"}</label>
+        {enAd&&<label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:T.text,marginTop:6}}><input type="checkbox" checked={!!f.limites.no_ultimo_activo} onChange={e=>up("limites.no_ultimo_activo",e.target.checked)}/> Nunca pausar el último anuncio activo de un conjunto (solo avisa)</label>}
         <div style={{fontSize:11,color:T.textSm,marginTop:8}}>{tipoAcc==="subir"?"Nunca baja del presupuesto inicial (o del último que pusiste a mano).":tipoAcc==="bajar"?"Puede bajar todo lo que haga falta, de a un paso por vez.":"Lo pausado no se vuelve a prender solo: eso lo hacés vos."}</div>
       </div>
       <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
@@ -36198,13 +36201,13 @@ function MetaEscala({T, metaApi, metaEditable, cuentas}) {
   async function probar(){ setBusy("probar"); const r=await metaApi("escala_probar","POST",{}); setBusy(""); if(r.error) return toast(r.error,"error"); setPrueba(r); }
   const F="'Inter',system-ui,sans-serif";
   const hora=(iso)=>{ try{ return new Date(iso).toLocaleString("es-AR",{timeZone:"America/Argentina/Buenos_Aires",hourCycle:"h23",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}); }catch{ return iso; } };
-  const accTxt=(x)=>x.accion==="presupuesto"?`Presupuesto ${x.antes} → ${x.despues}${x.pct!=null?` (${x.pct>0?"+":""}${x.pct} %)`:""}`:x.accion==="puja"?`Tope de puja ${x.antes} → ${x.despues}`:x.accion==="pausar"?"Pausado":x.accion==="manual"?`Cambio a mano: ${x.antes} → ${x.despues}`:"Aviso";
+  const accTxt=(x)=>x.accion==="presupuesto"?`Presupuesto ${x.antes} → ${x.despues}${x.pct!=null?` (${x.pct>0?"+":""}${x.pct} %)`:""}`:x.accion==="puja"?`Tope de puja ${x.antes} → ${x.despues}`:x.accion==="pausar"?"Pausado":x.accion==="manual"?`Cambio a mano: ${x.antes} → ${x.despues}`:x.accion==="bloqueada_por_conflicto"?"Bloqueada por conflicto":x.accion==="bloqueada_por_pausa_de_anuncio"?"Subida frenada (se pausó un anuncio)":"Aviso";
   const entradasTxt=(x)=>(x.datos?.entradas||[]).map(e=>`${e.metrica} (${e.ventana}) = ${e.valor_actual??"—"} ${e.op} ${e.valor}`).join(" · ");
   const filaLog=(x,i)=>(
     <div key={x.id||i} style={{display:"grid",gridTemplateColumns:"96px 1fr",gap:10,padding:"10px 0",borderBottom:`1px solid ${T.border}`,fontSize:12,fontFamily:F}}>
       <div style={{color:T.textSm}}>{hora(x.ts)}<div style={{fontSize:11}}>{x.hora_local} local</div></div>
       <div>
-        <div style={{color:T.text,fontWeight:600}}>{accTxt(x)} <span style={{color:T.textSm,fontWeight:400}}>· {x.nivel==="campaign"?"Campaña":"Conjunto"} {x.nombre}</span>{x.simulado&&<span style={{marginLeft:6,fontSize:10,fontWeight:700,color:T.yellow}}>SIMULADO</span>}{x.ok===false&&<span style={{marginLeft:6,fontSize:10,fontWeight:700,color:T.red}}>FALLÓ</span>}</div>
+        <div style={{color:T.text,fontWeight:600}}>{accTxt(x)} <span style={{color:T.textSm,fontWeight:400}}>· {x.nivel==="campaign"?"Campaña":x.nivel==="ad"?"Anuncio":"Conjunto"} {x.nombre}</span>{x.simulado&&<span style={{marginLeft:6,fontSize:10,fontWeight:700,color:T.yellow}}>SIMULADO</span>}{x.ok===false&&<span style={{marginLeft:6,fontSize:10,fontWeight:700,color:T.red}}>FALLÓ</span>}</div>
         <div style={{color:T.textMd,marginTop:2}}>Regla: {x.regla}{x.calculo?` · ${x.calculo}`:""}</div>
         <div style={{color:T.textSm,marginTop:2}}>{x.cuenta} · {x.campana}{entradasTxt(x)?` · ${entradasTxt(x)}`:""}</div>
         {x.error&&<div style={{color:T.red,marginTop:2}}>{x.error}</div>}
@@ -36233,6 +36236,8 @@ function MetaEscala({T, metaApi, metaEditable, cuentas}) {
         <div style={{fontSize:12,color:T.textMd,marginTop:6}}>{prueba.saltada?`No correría: ${prueba.saltada}.`:`${prueba.evaluadas} campañas revisadas, ${(prueba.acciones||[]).length} acciones.`}</div>
         {(prueba.errores||[]).map((e,i)=><div key={i} style={{fontSize:12,color:T.red,marginTop:4}}>{e}</div>)}
         {(prueba.acciones||[]).map(filaLog)}
+        {(prueba.conflictos||[]).length>0&&<div style={{marginTop:10,fontSize:12,color:T.yellow,fontFamily:F}}>{prueba.conflictos.length} conflicto{prueba.conflictos.length>1?"s":""}: {prueba.conflictos.slice(0,10).map(c=>c.tipo==="choque_de_reglas"?`${c.objeto}: gana "${c.gana}" (${c.gana_accion}), queda bloqueada "${c.bloqueada}" (${c.bloqueada_accion})`:`${c.objeto}: "${c.regla}" no sube porque se pausó un anuncio`).join(" · ")}</div>}
+        {prueba.cruce_anuncios&&<div style={{marginTop:6,fontSize:11,color:T.textSm,fontFamily:F}}>Ventas cruzadas con anuncios: {prueba.cruce_anuncios.id} por id, {prueba.cruce_anuncios.nombre} por nombre, {prueba.cruce_anuncios.primera_palabra} por primera palabra, {prueba.cruce_anuncios.sin_anuncio} sin anuncio (de {prueba.cruce_anuncios.ventas_con_campana} con campaña).</div>}
         {(prueba.evaluaciones||[]).filter(e=>!e.aplica).length>0&&<details style={{marginTop:10}}><summary style={{fontSize:12,color:T.textMd,cursor:"pointer"}}>Por qué no aplicó en el resto ({(prueba.evaluaciones||[]).filter(e=>!e.aplica).length})</summary>
           <div style={{marginTop:6}}>{(prueba.evaluaciones||[]).filter(e=>!e.aplica).slice(0,150).map((e,i)=><div key={i} style={{fontSize:11,color:T.textSm,padding:"3px 0",fontFamily:F}}>{e.regla} · {e.objeto}: {e.motivo}{(e.entradas||[]).length?` (${e.entradas.map(x=>`${x.metrica} ${x.valor_actual??"—"} ${x.op} ${x.valor}`).join(", ")})`:""}</div>)}</div></details>}
       </Card>}
@@ -36242,6 +36247,8 @@ function MetaEscala({T, metaApi, metaEditable, cuentas}) {
           <div style={{fontSize:14,fontWeight:700,color:T.text}}>Reglas, en orden de prioridad ({reglas.filter(r=>r.activa!==false).length} activas de {reglas.length})</div>
           <div style={{display:"flex",gap:8}}>
             <Btn T={T} variant="ghost" size="sm" onClick={()=>setVerLogica(v=>!v)}>{verLogica?"Ocultar cómo decide":"Cómo decide"}</Btn>
+            {!editando&&(d?.plantillas||[]).length>0&&<Btn T={T} variant="secondary" size="sm" onClick={()=>{ const p=d.plantillas[0]; setEditando({form:reglaAForm(p)}); }} title="Poda de anuncios: sin pagos iniciados o sin ventas. Se cargan desactivadas para que pongas tus montos.">Plantilla: anuncio sin pagos iniciados</Btn>}
+            {!editando&&(d?.plantillas||[]).length>1&&<Btn T={T} variant="secondary" size="sm" onClick={()=>setEditando({form:reglaAForm(d.plantillas[1])})}>Plantilla: anuncio sin ventas</Btn>}
             {!editando&&<Btn T={T} size="sm" onClick={()=>setEditando({form:reglaVacia()})}>+ Nueva regla</Btn>}
           </div>
         </div>

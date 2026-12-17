@@ -15,7 +15,7 @@ import { getValidDriveToken } from "./google-drive-callback.js";
 import { esDemo } from "./_demo.js";
 import { esTiendaDemo, metaDemo } from "./_demo_ads.js";
 import { utcDeLocal, zonaDe, tzValida } from "./impultienda.js";
-import { correrReglas, cronReglas, resumenDiario, hoyEn, esDigital, leerReglas, textoRegla, actualizarIndice, LOGICA_MOTOR, validarRegla, REGLAS_BASE } from "./_reglas.js";
+import { correrReglas, cronReglas, resumenDiario, hoyEn, esDigital, leerReglas, textoRegla, actualizarIndice, LOGICA_MOTOR, validarRegla, REGLAS_BASE, PLANTILLAS } from "./_reglas.js";
 
 function initAdmin() {
   if (getApps().length > 0) return getFirestore();
@@ -1262,7 +1262,7 @@ export default async function handler(req, res) {
           uRef.collection("meta_escala_log").orderBy("ts", "desc").limit(200).get(),
         ]);
         const resumen = (await uRef.collection("meta_escala_resumen").doc(hoyEn("America/Argentina/Buenos_Aires")).get()).data() || null;
-        return res.json({ cfg: cfgS.data() || null, reglas: reglas.map(r => ({ ...r, texto: textoRegla(r) })), logica: LOGICA_MOTOR, vueltas: vs.docs.map(d => d.data()), log: log.docs.map(d => ({ id: d.id, ...d.data() })), resumen });
+        return res.json({ cfg: cfgS.data() || null, reglas: reglas.map(r => ({ ...r, texto: textoRegla(r) })), logica: LOGICA_MOTOR, plantillas: PLANTILLAS, vueltas: vs.docs.map(d => d.data()), log: log.docs.map(d => ({ id: d.id, ...d.data() })), resumen });
       }
       if (action === "escala_estado" && req.method === "POST") {
         const b = req.body || {};
