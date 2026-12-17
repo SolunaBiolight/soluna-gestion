@@ -2536,13 +2536,14 @@ export default async function handler(req, res) {
       // items de la orden por peso precio×cantidad; el COGS es directo por item.
       // NO incluye Ad Spend (es a nivel cuenta): es margen de contribución.
       function buildByProduct(raw) {
-        const nameByKey = {}, priceByKey = {};
+        const nameByKey = {}, priceByKey = {}, baseByKey = {};
         for (const p of (raw?.products||[])) for (const v of (p.variants||[])) {
           const k = v.sku || String(v.id);
           if (nameByKey[k]==null) nameByKey[k] = prodLabel(p, v);
           if (priceByKey[k]==null) priceByKey[k] = parseFloat(v.price)||0;
+          if (baseByKey[k]==null) baseByKey[k] = p.nombre || null;
         }
-        for (const m of (raw?.ml_data?.ml_products||[])) { if (nameByKey["ml:"+m.id]==null) nameByKey["ml:"+m.id] = m.nombre || ("ML "+m.id); }
+        for (const m of (raw?.ml_data?.ml_products||[])) { if (nameByKey["ml:"+m.id]==null) nameByKey["ml:"+m.id] = m.nombre || ("ML "+m.id); if (baseByKey["ml:"+m.id]==null) baseByKey["ml:"+m.id] = m.nombre || null; }
         // Canonicaliza cada item a la key actual de su variante (por variant_id
         // estable, luego SKU) para que rename/cambio de SKU no parta el recuento.
         const rk = makeKeyResolver(raw);
@@ -2550,7 +2551,7 @@ export default async function handler(req, res) {
         const agg = {};
         // fallbackName = nombre embebido en la orden (it.n): se usa solo si la
         // variante ya no está en el catálogo, así nunca mostramos el id pelado.
-        const slot = (key, canal, fallbackName) => agg[key] || (agg[key] = { key, nombre:nameByKey[key]||fallbackName||key, canal, units:0, orders:0, revenue:0, cogs:0, impuestos:0, comisiones:0, envio:0, sinCogs:false, dias:{} });
+        const slot = (key, canal, fallbackName) => agg[key] || (agg[key] = { key, nombre:nameByKey[key]||fallbackName||key, prod:baseByKey[key]||nameByKey[key]||fallbackName||key, canal, units:0, orders:0, revenue:0, cogs:0, impuestos:0, comisiones:0, envio:0, sinCogs:false, dias:{} });
         const repartir = (o, items, imp, comis, env, canal, mlKey) => {
           const rev = parseFloat(o.revenue)||0;
           const f = String(o.fecha||"").slice(0,10);

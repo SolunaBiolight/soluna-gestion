@@ -45441,6 +45441,13 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
   const [prodCmpOn, setProdCmpOn] = useState(false);
   const [prodCmp, setProdCmp] = useState(()=>new Set());
   const [prodMetric, setProdMetric] = useState("rev");
+  // Filtro por producto del Dashboard (17/dic/2026): "solo" = ver solo los elegidos,
+  // "sin" = todo menos los elegidos. Por nombre de producto (agrupa sus variantes).
+  const prodFiltroKey = `growith_dash_prodfiltro_${uid||""}`;
+  const [prodFiltro, setProdFiltroSt] = useState(()=>{ try{ const v=JSON.parse(localStorage.getItem(`growith_dash_prodfiltro_${user?.uid||""}`)||"null"); if(v&&Array.isArray(v.sel)) return {modo:v.modo==="sin"?"sin":"solo", sel:v.sel}; }catch(_){} return {modo:"solo", sel:[]}; });
+  const setProdFiltro = v => { setProdFiltroSt(v); try{ localStorage.setItem(prodFiltroKey, JSON.stringify(v)); }catch(_){} };
+  const [prodFiltroOpen, setProdFiltroOpen] = useState(false);
+  const [prodFiltroQ, setProdFiltroQ] = useState("");
   // Metas del negocio (umbrales de "bueno/malo" en los KPIs) — configurables,
   // guardadas en Firestore (margenesMetas). Antes estaban hardcodeadas.
   // revenueMes/profitMes: metas mensuales en $ (0 = sin meta). Se muestran en
@@ -45930,6 +45937,10 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
     : `MP: ${mpR.total} venta${mpR.total!==1?"s":""} al ${pctTxt(mpR.pctFallback)}% ${mpR.fallbackEstimado?"estimado":"configurado"}`;
   const mpSubTitle = !mpR ? "" : `Ventas de la tienda cobradas con Mercado Pago en el período: ${mpR.total}. Con el cargo real leído de cada pago: ${mpR.conReal}${mpR.pctReal!=null?` (promedio ${pctTxt(mpR.pctReal)}% sobre lo vendido)`:""}. ${mpR.conInfo>0?`Pagadas en más de una cuota: ${mpR.cuotasN}; con cuotas sin interés a tu cargo: ${mpR.finN}. `:""}Sin cargo real (usan ${pctTxt(mpR.pctFallback)}% ${mpR.fallbackEstimado?"estimado":"configurado"}): ${mpR.sinReal}.`;
   const byProduct = rendData?.byProduct || [];
+  // Filtro por producto: nombre base de cada fila (las variantes se agrupan).
+  const prodBase = p => p.prod || String(p.nombre||"").split(" · ")[0];
+  const prodFiltroOn = (prodFiltro.sel||[]).length>0 && byProduct.length>0;
+  const prodPasaFiltro = p => { if(!prodFiltroOn) return true; const en=prodFiltro.sel.includes(prodBase(p)); return prodFiltro.modo==="sin"?!en:en; };
   const clientes = rendData?.clientes || null;
   const cashflow = rendData?.cashflow || {};
   // Setup casi vacío → checklist de onboarding en lugar de warnings sueltos.
@@ -46528,6 +46539,12 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                   );
                 })}
               </div>
+              {byProduct.length>0 && (
+                <button onClick={()=>setProdFiltroOpen(v=>!v)} title="Ver solo algunos productos o sacar otros de los números"
+                  style={{display:"inline-flex",alignItems:"center",gap:6,height:32,padding:"0 14px",fontSize:12,fontWeight:prodFiltroOn?700:600,borderRadius:DS.r.full,border:`1px solid ${prodFiltroOn?T.accentSolid:T.border}`,background:prodFiltroOn?T.accentSolid:T.surface||"transparent",color:prodFiltroOn?"#fff":T.text,cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif",maxWidth:320,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+                  <GhI n="box" size={12}/>{prodFiltroOn ? `${prodFiltro.modo==="sin"?"Sin":"Solo"}: ${prodFiltro.sel.length===1?prodFiltro.sel[0]:prodFiltro.sel.length+" productos"}` : "Productos: todos"}
+                </button>
+              )}
               <button onClick={()=>setEditPanels(v=>!v)} title="Personalizar paneles (orden y visibilidad)" style={{marginLeft:"auto",background:editPanels?T.accent+"18":"transparent",border:"none",cursor:"pointer",color:editPanels?T.accent:T.textSm,padding:"4px 6px",borderRadius:6,display:"inline-flex",alignItems:"center",flexShrink:0}}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
               </button>
@@ -46568,10 +46585,54 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                 </div>
                 </div>
               )}
+              {prodFiltroOpen && (()=>{
+                const enCanal = p => canalVista==="global" || p.canal===(canalVista==="ml"?"ml":"tienda");
+                const grupos = {};
+                for (const p of byProduct) { if(!enCanal(p)) continue; const b=prodBase(p); const g=grupos[b]||(grupos[b]={nombre:b,rev:0,pn:0,u:0,ml:false,tn:false}); g.rev+=p.revenue||0; g.pn+=((p.profitNeto!=null?p.profitNeto:p.profit)||0); g.u+=p.units||0; if(p.canal==="ml") g.ml=true; else g.tn=true; }
+                for (const n of prodFiltro.sel) if(!grupos[n]) grupos[n]={nombre:n,rev:0,pn:0,u:0,sinVentas:true};
+                const q = prodFiltroQ.trim().toLowerCase();
+                const lista = Object.values(grupos).filter(g=>!q||g.nombre.toLowerCase().includes(q)).sort((a,b)=>b.rev-a.rev);
+                const sel = new Set(prodFiltro.sel);
+                const toggle = n => { const x=new Set(sel); if(x.has(n)) x.delete(n); else x.add(n); setProdFiltro({...prodFiltro, sel:[...x]}); };
+                return (
+                  <div style={{position:"relative",zIndex:80,height:0}}>
+                  <div style={{position:"absolute",left:0,top:-12,maxWidth:"100%"}}>
+                    <div className="gh-dropdown" style={{width:420,maxWidth:"calc(100vw - 32px)",background:T.card,border:`1px solid ${T.border}`,borderRadius:DS.r.xl,boxShadow:"0 2px 6px rgba(0,0,0,0.12), 0 16px 48px rgba(0,0,0,0.28)",padding:"14px 14px 12px",fontFamily:"'Inter',system-ui,sans-serif"}}>
+                      <div style={{fontSize:13,fontWeight:700,color:T.text,marginBottom:2}}>Filtrar por producto</div>
+                      <div style={{fontSize:11,color:T.textSm,marginBottom:10,lineHeight:1.5}}>Los números de arriba, el gráfico y la tabla se recalculan con lo que elijas. Al lado de cada producto, lo que te dejó en el período después de la pauta.</div>
+                      <div style={{display:"inline-flex",background:T.bg,border:`1px solid ${T.border}`,borderRadius:DS.r.full,padding:2,gap:2,marginBottom:10}}>
+                        {[{id:"solo",l:"Ver solo estos"},{id:"sin",l:"Sacar estos"}].map(o=>{ const on=prodFiltro.modo===o.id; return (
+                          <button key={o.id} onClick={()=>setProdFiltro({...prodFiltro, modo:o.id})} style={{padding:"6px 14px",fontSize:12,fontWeight:on?700:500,border:"none",borderRadius:DS.r.full,background:on?T.card:"transparent",color:on?T.text:T.textSm,boxShadow:on?DS.shadow.sm:"none",cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif"}}>{o.l}</button>
+                        ); })}
+                      </div>
+                      <input value={prodFiltroQ} onChange={e=>setProdFiltroQ(e.target.value)} placeholder="Buscar producto" style={{...InputStyle(T),width:"100%",boxSizing:"border-box",marginBottom:8,fontFamily:"'Inter',system-ui,sans-serif"}}/>
+                      <div style={{display:"flex",flexDirection:"column",gap:2,maxHeight:320,overflowY:"auto",margin:"0 -4px",padding:"0 4px"}}>
+                        {lista.length===0 && <div style={{fontSize:12,color:T.textSm,padding:"8px 4px"}}>No hay productos con ese nombre.</div>}
+                        {lista.map(g=>{ const on=sel.has(g.nombre); return (
+                          <label key={g.nombre} className="gh-hover-surface" style={{display:"flex",alignItems:"center",gap:10,padding:"7px 8px",borderRadius:DS.r.md,cursor:"pointer"}}>
+                            <input type="checkbox" checked={on} onChange={()=>toggle(g.nombre)} style={{accentColor:T.accentSolid,flexShrink:0}}/>
+                            <span style={{flex:1,minWidth:0}}>
+                              <span style={{display:"block",fontSize:12.5,fontWeight:600,color:T.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={g.nombre}>{g.nombre}</span>
+                              <span style={{display:"block",fontSize:11,color:T.textSm}}>{g.sinVentas?"sin ventas en este período":`${fmtInt(g.u)} unid. · vendió ${fmtM(g.rev)}${g.ml&&g.tn?" · tienda y ML":g.ml?" · Mercado Libre":""}`}</span>
+                            </span>
+                            {!g.sinVentas && <span style={{fontSize:12,fontWeight:700,fontVariantNumeric:"tabular-nums",color:g.pn>0?T.green:g.pn<0?T.red:T.textMd,flexShrink:0}}>{fmtM(g.pn)}</span>}
+                          </label>
+                        ); })}
+                      </div>
+                      <div style={{display:"flex",gap:8,alignItems:"center",marginTop:12,paddingTop:12,borderTop:`1px solid ${T.borderL||T.border}`}}>
+                        <Btn T={T} variant="ghost" size="sm" onClick={()=>setProdFiltro({modo:prodFiltro.modo, sel:[]})}>Todos los productos</Btn>
+                        <div style={{flex:1}}/>
+                        <Btn T={T} variant="primary" size="sm" onClick={()=>{ setProdFiltroOpen(false); setProdFiltroQ(""); }}>Listo</Btn>
+                      </div>
+                    </div>
+                  </div>
+                  </div>
+                );
+              })()}
             </>);
           })()}
 
-          {canalVista==="global" && (<>
+          {canalVista==="global" && !prodFiltroOn && (<>
 
           {/* (El resumen de ayer vive fusionado con la proyección en la tira de
               stats debajo del gráfico. Una sola franja, sin cajitas sueltas.) */}
@@ -47023,7 +47084,7 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
           </>)}
 
           {/* ── Vista de UN canal (Tienda o ML) — tablero completo propio ── */}
-          {canalVista!=="global" && rendData.byChannel && (()=>{
+          {canalVista!=="global" && !prodFiltroOn && rendData.byChannel && (()=>{
             const bc = rendData.byChannel;
             const esMl = canalVista==="ml";
             const cSel = (esMl ? bc.ml : bc.tienda) || {};
@@ -47118,11 +47179,55 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
             </>);
           })()}
 
+          {/* ── Vista filtrada por producto (17/dic/2026) ── */}
+          {prodFiltroOn && (()=>{
+            const enCanal = p => canalVista==="global" || p.canal===(canalVista==="ml"?"ml":"tienda");
+            const filas = byProduct.filter(p=>enCanal(p) && prodPasaFiltro(p));
+            const todas = byProduct.filter(enCanal);
+            const sum = (arr,f) => arr.reduce((t,p)=>t+(Number(f(p))||0),0);
+            const rev = sum(filas,p=>p.revenue), cogs=sum(filas,p=>p.cogs), imp=sum(filas,p=>p.impuestos), com=sum(filas,p=>p.comisiones), env=sum(filas,p=>p.envio), ads=sum(filas,p=>p.adSpend);
+            const units = sum(filas,p=>p.units), ords = sum(filas,p=>p.orders);
+            const net = rev-cogs-imp-com-env, prof = net-ads;
+            const revTodas = sum(todas,p=>p.revenue), profTodas = sum(todas,p=>(p.profitNeto!=null?p.profitNeto:p.profit));
+            const roas = ads>0?rev/ads:0, margen = rev>0?prof/rev:0, cpa = ords>0?ads/ords:0, beRoas = net>0?rev/net:0;
+            const fRows = dailyRows.map(r=>{ let o={rev:0,cogs:0,imp:0,com:0,env:0,ads:0,o:0}; for(const p of filas){ const d=p.dias?.[r.Fecha]; if(!d) continue; o.rev+=d.rev||0; o.cogs+=d.cogs||0; o.imp+=d.imp||0; o.com+=d.com||0; o.env+=d.env||0; o.ads+=d.ads||0; o.o+=d.o||0; } const n=o.rev-o.cogs-o.imp-o.com-o.env; return { Fecha:r.Fecha, Revenue:o.rev, "Ad Spend":o.ads, Profit:n-o.ads, "Net Revenue":n, "Ordenes > $0":o.o }; });
+            const sinDias = filas.filter(p=>!p.dias).length;
+            const nombres = prodFiltro.sel;
+            const titulo = prodFiltro.modo==="sin" ? `Todo menos ${nombres.length===1?nombres[0]:nombres.length+" productos"}` : (nombres.length===1?nombres[0]:`${nombres.length} productos`);
+            const CARDS = [
+              {label:"Profit",      val:fmtM(prof), c:prof, hero:true, accent:prof>=0?MC.green:MC.red, valColor:prof>=0?MC.green:MC.red, hint:prof>=0?"Lo que te dejaron después de la pauta":"Te hicieron perder después de la pauta", spk:fRows.map(r=>r.Profit), zero:true},
+              {label:"Revenue",     val:fmtM(rev),  c:rev, hero:true, hint:revTodas>0?`${fmtPct(rev/revTodas)} de lo que vendiste`:"Facturación", spk:fRows.map(r=>r.Revenue)},
+              {label:"Ad Spend",    val:fmtM(ads),  c:ads, hero:true, hint:rendData?.adsAtrib?.porAnuncio?"Sus anuncios + su parte de la pauta general":"Pauta repartida por facturación", spk:fRows.map(r=>r["Ad Spend"]), inv:true},
+              {label:"Net Revenue", val:fmtM(net),  c:net, hero:true, hint:"Todo descontado, antes de pauta", spk:fRows.map(r=>r["Net Revenue"])},
+              {label:"Unidades",    val:fmtInt(units), c:units, hint:`${fmtInt(ords)} ventas`},
+              {label:"ROAS",        val:ads>0?fmtX(roas):"—", c:roas, hint:`meta ≥ ${metas.roas}x`, bad:ads>0&&roas<metas.roas},
+              {label:"Break Even",  val:beRoas>0?fmtX(beRoas):"—", c:beRoas, hint:"ROAS de equilibrio", inv:true, bad:ads>0&&beRoas>0&&roas<beRoas},
+              {label:"CPA real",    val:ords>0&&ads>0?fmtM(cpa):"—", c:cpa, hint:"Ad Spend / ventas", inv:true},
+              {label:"Margen",      val:fmtPct(margen), c:margen, hint:`meta > ${metas.margen}%`, bad:margen<=metas.margen/100},
+              {label:"Costos de Productos", val:fmtM(cogs), c:cogs, hint:"COGS"},
+              {label:"Comisiones",  val:fmtM(com), c:com, hint:"Plataforma + pago"},
+              {label:"Impuestos y envío", val:fmtM(imp+env), c:imp+env, hint:`Impuestos ${fmtM(imp)} · envío ${fmtM(env)}`},
+            ];
+            return (<>
+              <div style={{fontSize:15,fontWeight:800,color:T.text,letterSpacing:-0.3,marginBottom:4,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                <span style={{width:8,height:8,borderRadius:"50%",background:T.accentSolid,flexShrink:0}}/>{titulo}
+                <button onClick={()=>setProdFiltro({modo:prodFiltro.modo, sel:[]})} style={{marginLeft:"auto",fontSize:11,fontWeight:600,height:28,padding:"0 12px",borderRadius:DS.r.full,border:`1px solid ${T.border}`,background:"transparent",color:T.textMd,cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif"}}>Ver todos los productos</button>
+              </div>
+              <div style={{fontSize:11.5,color:T.textSm,marginBottom:12,lineHeight:1.5}}>
+                {prodFiltro.modo==="sin"&&nombres.length>0&&<>Sacados: {nombres.join(", ")}. </>}
+                Suma de lo que vendió cada producto con sus costos y su pauta. Los costos fijos y los gastos generales no son de un producto y no entran acá.{profTodas!==0&&<> Con todos los productos el profit era {fmtM(profTodas)}.</>}
+              </div>
+              {renderCards(CARDS, "cardsOrderProd")}
+              <RendChart T={T} rows={fRows} cv={cv} fmtM={fmtM} fmtDate={fmtDate}/>
+              {sinDias>0 && <div style={{fontSize:11,color:T.textSm,margin:"-8px 0 14px"}}>{sinDias} producto{sinDias!==1?"s":""} de pocas ventas no tiene{sinDias!==1?"n":""} detalle por día: están en los totales pero no en el gráfico.</div>}
+            </>);
+          })()}
+
           {panelWrap("productos", <>
           {/* Rentabilidad por producto */}
           {byProduct.length>0 && (()=>{
             // En vista de canal, solo los productos de ESE canal.
-            const lista = canalVista==="global" ? byProduct : byProduct.filter(p=>p.canal===(canalVista==="ml"?"ml":"tienda"));
+            const lista = (canalVista==="global" ? byProduct : byProduct.filter(p=>p.canal===(canalVista==="ml"?"ml":"tienda"))).filter(prodPasaFiltro);
             if (!lista.length) return null;
             const perdida = lista.filter(p=>((p.profitNeto!=null?p.profitNeto:p.profit)||0)<0 && !p.sinCogs);
             // CSV largo: una fila por producto y día (para analizar afuera)
