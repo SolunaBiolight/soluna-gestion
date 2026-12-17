@@ -21946,6 +21946,8 @@ function AdmFichaEnvios({ctx, u}) {
 }
 
 // Permisos de Shopify de la cuenta (diagnóstico del caso "no puede marcar envíos").
+// Texto de cada paso del registro de conexión de Shopify (api/integrations.js shLog).
+const GH_SH_PASO={inicio:"Empezó a conectar",conectada:"Se conectó",dominio_invalido:"Escribió un dominio que no es .myshopify.com",state_not_found:"El pedido venció o se usó dos veces",shop_mismatch:"Shopify devolvió un dominio inválido",no_secret:"Falta el Client Secret",bad_hmac:"Client Secret equivocado",token_failed:"Shopify rechazó el pedido del token",no_access_token:"Shopify no entregó acceso (app sin publicar o sin instalar)",server_error:"Error del servidor",tn_already_connected:"Esta tienda ya tiene Tienda Nube",save_failed:"No se pudo guardar la conexión",state_read_failed:"No se pudo leer el pedido de conexión",missing_params:"Shopify volvió sin datos"};
 function AdmShopifyPermisos({T,u}){
   const [d,setD]=useState(null);
   // Diagnóstico y limpieza de la conexión de Shopify (26/oct/2026, caso tienda COYA).
@@ -21963,6 +21965,18 @@ function AdmShopifyPermisos({T,u}){
         {fila("Vínculos de tienda → esta cuenta",dg.vinculos.length?dg.vinculos.join(", "):"Ninguno")}
         {fila("Intentos de conexión a medias",dg.pendientes.length?dg.pendientes.map((x,i)=><div key={i}>{x.shop||"?"}{x.created_at?` · ${new Date(x.created_at).toLocaleString("es-AR")}`:""}</div>):"Ninguno")}
         {dg.otrosVinculos.length>0&&fila("Atadas a OTRA cuenta",<span style={{color:T.red}}>{dg.otrosVinculos.map(x=>`${x.shop} → ${x.uid}`).join(", ")}</span>)}
+      </div>
+      <div>
+        <div style={{fontSize:12,fontWeight:700,color:T.text,marginBottom:6}}>Últimos intentos de conexión</div>
+        {(dg.intentos||[]).length?(dg.intentos||[]).map((x,i)=>{ const txt=GH_SH_PASO[x.paso]||x.paso; return (
+          <div key={i} style={{display:"flex",gap:10,padding:"6px 0",borderBottom:`1px solid ${T.borderL}`,fontSize:12,alignItems:"flex-start"}}>
+            <span style={{width:8,height:8,borderRadius:"50%",marginTop:5,flexShrink:0,background:x.ok?T.green:T.red}}/>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{color:T.text}}>{txt}{x.shop?<span style={{color:T.textSm}}> · {x.shop}</span>:null}{x.central!=null?<span style={{color:T.textSm}}> · {x.central?"app de Growith":"app propia"}</span>:null}</div>
+              {x.detalle&&<div style={{color:T.textSm,wordBreak:"break-word"}}>{x.detalle}</div>}
+            </div>
+            <span style={{color:T.textSm,whiteSpace:"nowrap"}}>{x.at?new Date(x.at).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):""}</span>
+          </div>); }):<div style={{fontSize:12,color:T.textSm}}>Todavía no hay intentos registrados (se registran desde el 16/dic/2026). Pedile que intente conectar de nuevo y volvé a abrir esto.</div>}
       </div>
       <div style={{fontSize:11,color:T.textSm,lineHeight:1.5}}>Borrar deja la cuenta sin Shopify para conectar de cero. No desinstala nada en Shopify ni toca Tienda Nube.</div>
       <div style={{display:"flex",justifyContent:"flex-end",gap:8}}>

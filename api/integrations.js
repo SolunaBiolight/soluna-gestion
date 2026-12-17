@@ -282,6 +282,7 @@ async function shopifyOauthStart(req, res, db) {
 
   const shop = normalizeShop(shopRaw);
   if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(shop)) {
+    await shLog(db, { uid, shop: String(shopRaw).slice(0, 120), paso: "dominio_invalido", detalle: "Escribió un dominio que no es .myshopify.com" });
     return res.status(400).json({
       error: `Dominio inválido (${shop}). Tenés que poner el subdominio NATIVO de Shopify (xxxx.myshopify.com), no tu dominio personalizado tipo .com o .com.ar. Buscalo en Admin → Configuración → Dominios → el que diga "Predeterminado de Shopify".`
     });
@@ -304,12 +305,24 @@ async function shopifyOauthStart(req, res, db) {
     return res.status(500).json({ error: "No se pudo guardar el estado OAuth: " + e.message });
   }
 
+  await shLog(db, { uid, shop, paso: "inicio", ok: true, central, detalle: central ? "app de Growith" : (body.client_id ? "app propia del cliente" : "app cargada por Growith para esta tienda") });
   const url = `https://${shop}/admin/oauth/authorize?client_id=${encodeURIComponent(client_id.trim())}&scope=${encodeURIComponent(SHOPIFY_SCOPES)}&redirect_uri=${encodeURIComponent(SHOPIFY_REDIRECT_URI)}&state=${encodeURIComponent(state)}`;
   return res.json({ url, shop });
 }
 
 // GET ?action=callback&code=...&shop=...&state=...
 // Recupera client_id + client_secret de oauth_pending y intercambia code por token
+// Registro de cada intento de conexión con Shopify (16/dic/2026: dos clientes no podían conectar y no
+// quedaba rastro del motivo). Colección server-only shopify_oauth_log; Admin → ficha → Shopify lo lista.
+async function shLog(db, e) {
+  try { await db.collection("shopify_oauth_log").add({ uid: e.uid || null, shop: e.shop || null, paso: e.paso, ok: !!e.ok, central: e.central ?? null, detalle: String(e.detalle || "").slice(0, 400), at: new Date().toISOString() }); } catch (_) {}
+}
+async function shFallo(db, res, pending, shop, code, url, req) {
+  const extra = code === "bad_hmac" ? "La firma no coincide: el Client Secret cargado no es el de esta app" : code === "no_access_token" ? "Shopify no entregó el token (app sin publicar o sin instalar en la tienda)" : "";
+  await shLog(db, { uid: pending?.uid, shop, paso: code, central: pending ? !!pending.central : null, detalle: pending?._detalle || extra || (req?.query?.error_description ? String(req.query.error_description) : "") });
+  return res.redirect(url);
+}
+
 async function shopifyOauthCallback(req, res, db) {
   const { code, shop: shopRaw, state } = req.query;
   if (!code || !shopRaw || !state) {
@@ -321,7 +334,7 @@ async function shopifyOauthCallback(req, res, db) {
   let pending;
   try {
     const snap = await db.collection("oauth_pending").doc(String(state)).get();
-    if (!snap.exists) return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=state_not_found#/config/integraciones`);
+    if (!snap.exists) { await shLog(db, { uid: null, shop, paso: "state_not_found", detalle: "El pedido de conexión venció (más de 10 min) o se usó dos veces" }); return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=state_not_found#/config/integraciones`); }
     pending = snap.data();
     // Borrar el state usado (one-time use)
     await snap.ref.delete().catch(() => {});
@@ -334,7 +347,7 @@ async function shopifyOauthCallback(req, res, db) {
   // tienda real y vuelve con ESE dominio. No se corta: el state ata el pedido a esta cuenta y la firma
   // (HMAC, abajo) prueba que Shopify autorizó esa tienda con la app del cliente. Se conecta la tienda real.
   if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(shop)) {
-    return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=shop_mismatch#/config/integraciones`);
+    return shFallo(db, res, pending, shop, "shop_mismatch", `${SHOPIFY_APP_URL}/?shopify_error=shop_mismatch#/config/integraciones`, req);
   }
   if (pending.shop !== shop) console.warn(`[shopify-callback] el cliente escribió ${pending.shop} y autorizó ${shop}: se conecta ${shop}`);
 
@@ -342,12 +355,12 @@ async function shopifyOauthCallback(req, res, db) {
   const clientId = pending.client_id;
   // App central: el secret vive en el env (no se persistió). App propia: en el state.
   const clientSecret = pending.central ? ((await shopifyCentralApp(db))?.client_secret || "") : pending.client_secret;
-  if (!clientSecret) return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=no_secret#/config/integraciones`);
+  if (!clientSecret) return shFallo(db, res, pending, shop, "no_secret", `${SHOPIFY_APP_URL}/?shopify_error=no_secret#/config/integraciones`, req);
 
   // Verificar el HMAC del callback OAuth (Shopify lo firma con el secret de la app).
   // Protege contra callbacks falsificados — requisito para apps públicas.
   if (!verifyShopifyOauthHmac(req.query, clientSecret)) {
-    return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=bad_hmac#/config/integraciones`);
+    return shFallo(db, res, pending, shop, "bad_hmac", `${SHOPIFY_APP_URL}/?shopify_error=bad_hmac#/config/integraciones`, req);
   }
 
   // 2) Intercambiar code por access_token
@@ -361,12 +374,12 @@ async function shopifyOauthCallback(req, res, db) {
     });
     if (!tokenRes.ok) {
       const txt = await tokenRes.text();
-      console.error("[shopify-callback] token exchange failed", tokenRes.status, txt.slice(0, 200));
-      return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=token_failed&status=${tokenRes.status}#/config/integraciones`);
+      console.error("[shopify-callback] token exchange failed", tokenRes.status, txt.slice(0, 200)); pending._detalle = `HTTP ${tokenRes.status}: ${txt.slice(0, 300)}`;
+      return shFallo(db, res, pending, shop, "token_failed", `${SHOPIFY_APP_URL}/?shopify_error=token_failed&status=${tokenRes.status}#/config/integraciones`, req);
     }
     const tokenData = await tokenRes.json();
     accessToken = tokenData.access_token;
-    if (!accessToken) return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=no_access_token#/config/integraciones`);
+    if (!accessToken) return shFallo(db, res, pending, shop, "no_access_token", `${SHOPIFY_APP_URL}/?shopify_error=no_access_token#/config/integraciones`, req);
     var __tokenFields = shopifyTokenFields(tokenData);
     // Permisos que Shopify REALMENTE otorgó. Ojo: en las apps con instalación
     // administrada por Shopify (Dev Dashboard) el parámetro scope de la URL de
@@ -378,8 +391,8 @@ async function shopifyOauthCallback(req, res, db) {
     var __faltaFulfill = __tokenFields.scopes.length > 0 && !__tokenFields.scopes.includes(SHOPIFY_SCOPE_FULFILL);
     if (__faltaFulfill) console.error(`[shopify-callback] ${shop}: Shopify NO otorgó ${SHOPIFY_SCOPE_FULFILL} (otorgados: ${__tokenFields.scopes.join(",")}) — falta publicarlo en la app`);
   } catch (e) {
-    console.error("[shopify-callback] error:", e.message);
-    return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=server_error#/config/integraciones`);
+    console.error("[shopify-callback] error:", e.message); pending._detalle = String(e.message || e).slice(0, 300);
+    return shFallo(db, res, pending, shop, "server_error", `${SHOPIFY_APP_URL}/?shopify_error=server_error#/config/integraciones`, req);
   }
 
   // 3) Obtener nombre de la tienda
@@ -414,7 +427,7 @@ async function shopifyOauthCallback(req, res, db) {
       await db.collection("shopify_pending_installs").doc(claim).set({ shop, clientId, ...__tokenFields, storeName: shopName, storeEmail: shopEmail, createdAt: new Date().toISOString() });
       return res.redirect(`${SHOPIFY_APP_URL}/?shopify_claim=${claim}`);
     } catch (e) {
-      return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=server_error#/config/integraciones`);
+      return shFallo(db, res, pending, shop, "server_error", `${SHOPIFY_APP_URL}/?shopify_error=server_error#/config/integraciones`, req);
     }
   }
 
@@ -426,7 +439,7 @@ async function shopifyOauthCallback(req, res, db) {
     // user_not_found ni pisa nada de lo existente).
     const currentStores = (snap.exists ? snap.data().stores : null) || [];
     if (currentStores.find(s => s.type === "tiendanube")) {
-      return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=tn_already_connected#/config/integraciones`);
+      return shFallo(db, res, pending, shop, "tn_already_connected", `${SHOPIFY_APP_URL}/?shopify_error=tn_already_connected#/config/integraciones`, req);
     }
 
     const stores = currentStores.filter(s => s.type !== "shopify");
@@ -444,10 +457,11 @@ async function shopifyOauthCallback(req, res, db) {
     await userRef.set({ ...extra, stores }, { merge: true });
     await db.collection("shopify_shops").doc(shop).set({ uid, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
   } catch (e) {
-    console.error("[shopify-callback] save error:", e.message);
-    return res.redirect(`${SHOPIFY_APP_URL}/?shopify_error=save_failed#/config/integraciones`);
+    console.error("[shopify-callback] save error:", e.message); pending._detalle = String(e.message || e).slice(0, 300);
+    return shFallo(db, res, pending, shop, "save_failed", `${SHOPIFY_APP_URL}/?shopify_error=save_failed#/config/integraciones`, req);
   }
 
+  await shLog(db, { uid, shop, paso: "conectada", ok: true, central: !!pending.central, detalle: __faltaFulfill ? "conectada sin el permiso de envíos (falta publicarlo en la app)" : "" });
   return res.redirect(`${SHOPIFY_APP_URL}/?shopify_success=1${__faltaFulfill ? "&shopify_scopes_faltan=1" : ""}#/config/integraciones`);
 }
 
@@ -1538,6 +1552,8 @@ export default async function handler(req, res) {
         const ud = uSnap.data() || {};
         const stores = Array.isArray(ud.stores) ? ud.stores : [];
         const shStores = stores.filter(st => st.type === "shopify");
+        const logSnap = await db.collection("shopify_oauth_log").where("uid", "==", tUid).limit(60).get().catch(() => ({ docs: [] }));
+        const intentos = logSnap.docs.map(d => d.data()).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 25);
         const [shopsSnap, pendSnap] = await Promise.all([
           db.collection("shopify_shops").where("uid", "==", tUid).limit(50).get().catch(() => ({ docs: [] })),
           db.collection("oauth_pending").where("uid", "==", tUid).limit(50).get().catch(() => ({ docs: [] })),
@@ -1548,7 +1564,7 @@ export default async function handler(req, res) {
         const info = {
           email: ud.email || "", tiendaNube: stores.some(st => st.type === "tiendanube"),
           shopify: shStores.map(st => ({ shop: st.shop || "", central: !!st.central, connectedAt: st.connectedAt || null, reconnectedAt: st.reconnectedAt || null, conToken: !!st.accessToken, scopes: Array.isArray(st.scopes) ? st.scopes.length : null, refreshError: st.refreshError || null })),
-          vinculos: shopsSnap.docs.map(d => d.id), pendientes: pendSnap.docs.map(d => ({ shop: d.data().shop || "", central: !!d.data().central, created_at: d.data().created_at || null })), otrosVinculos,
+          vinculos: shopsSnap.docs.map(d => d.id), pendientes: pendSnap.docs.map(d => ({ shop: d.data().shop || "", central: !!d.data().central, created_at: d.data().created_at || null })), otrosVinculos, intentos,
         };
         if (action === "admin_shopify_diag") return res.json({ ok: true, ...info });
         const b = db.batch();
