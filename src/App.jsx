@@ -22375,7 +22375,12 @@ function ghDepPicking(pedidos){
 // Orden de las tandas en pantalla (1/nov/2026): la última que se mandó, arriba (por createdAt; sin él, por despacho).
 function ghDepRecientes(lista){ return [...(lista||[])].sort((a,b)=>(Number(b.createdAt)||0)-(Number(a.createdAt)||0)||String(b.fechaDespacho||"").localeCompare(String(a.fechaDespacho||""))); }
 function ghDepFirma(items){ return [...(items||[])].map(String).sort().join(" + "); }
-function ghDepOrdenar(lista,itemsDe){ return [...lista].sort((a,b)=>{ const A=itemsDe(a)||[], B=itemsDe(b)||[]; if(!A.length!==!B.length) return A.length?-1:1; return (A.length-B.length)||ghDepFirma(A).localeCompare(ghDepFirma(B)); }); }
+// Orden de las etiquetas (16/dic/2026, pedido de Lautaro: "doble orden"): primero los pedidos de un solo
+// producto, después los combinados; dentro de eso, los del MISMO producto (o la misma combinación) juntos,
+// y cada grupo de menor a mayor cantidad (ROJ ×1, ROJ ×1, ROJ ×2, ROJ ×3, NARAN ×1…). Sin productos al final.
+// Antes "2x ROJ" se ordenaba como texto y quedaba lejos de "ROJ".
+function ghDepSkuCant(it){ const n=ghDepItemNorm(String(it||"").trim().replace(/\s*\(\s*x\s*(\d+)\s*\)$/i," x$1")); const m=n.match(/^(\d+)\s*x\s+(.+)$/i); return m?{sku:m[2].trim().toUpperCase(),cant:Number(m[1])||1}:{sku:n.toUpperCase(),cant:1}; }
+function ghDepOrdenar(lista,itemsDe){ const k=x=>{ const its=(itemsDe(x)||[]).map(ghDepSkuCant).filter(i=>i.sku); const skus=[...new Set(its.map(i=>i.sku))].sort(); return {n:skus.length,firma:skus.join(" + "),u:its.reduce((t,i)=>t+i.cant,0),det:its.map(i=>i.sku+"#"+String(i.cant).padStart(4,"0")).sort().join(" + ")}; }; return lista.map((x,i)=>({x,i,k:k(x)})).sort((a,b)=>{ const A=a.k,B=b.k; if(!A.n!==!B.n) return A.n?-1:1; return (A.n-B.n)||A.firma.localeCompare(B.firma)||(A.u-B.u)||A.det.localeCompare(B.det)||(a.i-b.i); }).map(o=>o.x); }
 // Por defecto: hoy si todavía es temprano (antes de las 15 AR), si no mañana.
 const ghDepManana=(corte=15)=>{ const ar=new Date(Date.now()-3*3600000); let d=ar.getUTCHours()<corte?ar:new Date(ar.getTime()+86400000);
   // El depósito no despacha sábados ni domingos: la fecha por defecto salta al lunes.

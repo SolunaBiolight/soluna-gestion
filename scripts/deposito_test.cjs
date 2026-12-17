@@ -118,7 +118,10 @@ eq("vacío",M.ledgerDe([],[]),{saldo:0,cargos:0,creditos:0,porVerificar:0,movs:[
 // Orden por producto de un PDF subido a mano (17/nov/2026)
 { const app=fs.readFileSync("src/App.jsx","utf8"); const cut=nm=>{ const i=app.indexOf(`function ${nm}(`); const j=app.indexOf("\n",i); return app.slice(i,j+1); };
   const i=app.indexOf("function ghDepOrdenPaginas("); const j=app.indexOf("\n}\n",i);
-  const O=new Function(cut("ghDepFirma")+cut("ghDepOrdenar")+app.slice(i,j+3)+"\nreturn ghDepOrdenPaginas;")();
+  const O=new Function(cut("ghKitPartes")+cut("ghDepItemNorm")+cut("ghDepFirma")+cut("ghDepSkuCant")+cut("ghDepOrdenar")+app.slice(i,j+3)+"\nreturn ghDepOrdenPaginas;")();
+  const ORD=new Function(cut("ghKitPartes")+cut("ghDepItemNorm")+cut("ghDepSkuCant")+cut("ghDepOrdenar")+"\nreturn ghDepOrdenar;")();
+  const ped=(id,items)=>({id,items}); const ids=l=>ORD(l,p=>p.items).map(p=>p.id);
+  eq("doble orden: mismo SKU junto y de menor a mayor cantidad",ids([ped("a","2x ROJ-NN"),ped("b",["NARAN-TT"]),ped("c",["ROJ-NN"]),ped("d",["ROJ-NN x3"]),ped("e",["1x NARAN-TT","1x LIQ"]),ped("f",["3x NARAN-TT"]),ped("g",[]),ped("h",["ROJ-NN (x1)"])].map(p=>({...p,items:[].concat(p.items)}))),["b","f","c","h","a","d","e","g"]);
   const r=O(4,[{pags:[0],items:["1x ROJ","1x LIQ"]},{pags:[1],items:["1x NAR"]},{pags:[2],items:["1x ROJ"]},{pags:[3],items:["1x NAR"]}],[]);
   eq("un producto primero, iguales juntos, combinados al final",r.orden,[1,3,2,0]);
   eq("mapa de páginas",r.mapa,{1:0,3:1,2:2,0:3});
