@@ -47189,24 +47189,57 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
           {/* ── Vista filtrada por producto (17/dic/2026) ── */}
           {prodFiltroOn && (()=>{
             const enCanal = p => canalVista==="global" || p.canal===(canalVista==="ml"?"ml":"tienda");
-            const filas = byProduct.filter(p=>enCanal(p) && prodPasaFiltro(p));
             const todas = byProduct.filter(enCanal);
             const sum = (arr,f) => arr.reduce((t,p)=>t+(Number(f(p))||0),0);
-            const rev = sum(filas,p=>p.revenue), cogs=sum(filas,p=>p.cogs), imp=sum(filas,p=>p.impuestos), com=sum(filas,p=>p.comisiones), env=sum(filas,p=>p.envio), ads=sum(filas,p=>p.adSpend);
-            const units = sum(filas,p=>p.units), ords = sum(filas,p=>p.orders);
-            const net = rev-cogs-imp-com-env, prof = net-ads;
-            const revTodas = sum(todas,p=>p.revenue), profTodas = sum(todas,p=>(p.profitNeto!=null?p.profitNeto:p.profit));
+            const pnDe = p => (p.profitNeto!=null?p.profitNeto:p.profit)||0;
+            const sacar = prodFiltro.modo==="sin";
+            // "Sacar estos": se parte de los números REALES del Dashboard (con costos fijos,
+            // comisión de Tienda Nube por venta, facturación externa…) y se resta SOLO lo de
+            // los productos sacados. Sin nada sacado da exactamente lo mismo que arriba.
+            // "Ver solo estos": suma de lo que vendió cada producto con sus costos y su pauta.
+            const base = canalVista==="global" ? tot : ((canalVista==="ml" ? rendData.byChannel?.ml : rendData.byChannel?.tienda) || {});
+            const grupo = sacar ? todas.filter(p=>!prodPasaFiltro(p)) : todas.filter(prodPasaFiltro);
+            const g = { rev:sum(grupo,p=>p.revenue), cogs:sum(grupo,p=>p.cogs), imp:sum(grupo,p=>p.impuestos), com:sum(grupo,p=>p.comisiones), env:sum(grupo,p=>p.envio), ads:sum(grupo,p=>p.adSpend), u:sum(grupo,p=>p.units), pn:sum(grupo,pnDe) };
+            const unitsTodas = sum(todas,p=>p.units);
+            let rev, cogs, imp, com, env, ads, otros, prof, units;
+            if (sacar) {
+              rev = (base.revenue||0) - g.rev; cogs = (base.costoProductos||0) - g.cogs; imp = (base.impuestos||0) - g.imp;
+              com = (base.comisionPlataforma||0) + (base.comisionPago||0) - g.com; env = (base.costoEnvio||0) - g.env;
+              ads = (base.adSpend||0) - g.ads; prof = (base.profit||0) - g.pn; units = unitsTodas - g.u;
+              otros = Math.max(0, rev - cogs - imp - com - env - ads - prof);
+            } else {
+              rev = g.rev; cogs = g.cogs; imp = g.imp; com = g.com; env = g.env; ads = g.ads; units = g.u; otros = 0;
+              prof = rev - cogs - imp - com - env - ads;
+            }
+            const net = prof + ads;
+            // Ventas = pedidos (no renglones): desde la lista de ventas, si está completa.
+            const salesAll = rendData.sales || [];
+            const esMlS = s => /^(Mercado Libre|ML)/i.test(String(s.canal||""));
+            const salesC = canalVista==="global" ? salesAll : salesAll.filter(s=>canalVista==="ml"?esMlS(s):!esMlS(s));
+            const selSet = new Set(prodFiltro.sel);
+            const baseN = n => String(n||"").split(" · ")[0];
+            const ventaEntra = s => { const its=(s.items||[]); if(!its.length) return sacar; return sacar ? its.some(it=>!selSet.has(baseN(it.n))) : its.some(it=>selSet.has(baseN(it.n))); };
+            const salesOk = salesAll.length>0 && salesAll.length<600;
+            const ords = salesOk ? salesC.filter(ventaEntra).length : (sacar ? Math.max(0,(base.orders||0) - sum(grupo,p=>p.orders)) : sum(grupo,p=>p.orders));
+            const revTodas = canalVista==="global" ? (tot.revenue||0) : (base.revenue||0);
             const roas = ads>0?rev/ads:0, margen = rev>0?prof/rev:0, cpa = ords>0?ads/ords:0, beRoas = net>0?rev/net:0;
-            const fRows = dailyRows.map(r=>{ let o={rev:0,cogs:0,imp:0,com:0,env:0,ads:0,o:0}; for(const p of filas){ const d=p.dias?.[r.Fecha]; if(!d) continue; o.rev+=d.rev||0; o.cogs+=d.cogs||0; o.imp+=d.imp||0; o.com+=d.com||0; o.env+=d.env||0; o.ads+=d.ads||0; o.o+=d.o||0; } const n=o.rev-o.cogs-o.imp-o.com-o.env; return { Fecha:r.Fecha, Revenue:o.rev, "Ad Spend":o.ads, Profit:n-o.ads, "Net Revenue":n, "Ordenes > $0":o.o }; });
-            const sinDias = filas.filter(p=>!p.dias).length;
+            // Gráfico: en "Sacar estos" (vista Global) el día del Dashboard menos lo de los sacados;
+            // en el resto, la suma por día de los productos que quedan.
+            const diasDe = (arr, f) => { const o={rev:0,cogs:0,imp:0,com:0,env:0,ads:0,o:0}; for(const p of arr){ const d=p.dias?.[f]; if(!d) continue; o.rev+=d.rev||0; o.cogs+=d.cogs||0; o.imp+=d.imp||0; o.com+=d.com||0; o.env+=d.env||0; o.ads+=d.ads||0; o.o+=d.o||0; } o.net=o.rev-o.cogs-o.imp-o.com-o.env; return o; };
+            const fRows = dailyRows.map(r=>{
+              if (sacar && canalVista==="global") { const x=diasDe(grupo,r.Fecha); const adsD=(r["Ad Spend"]||0)-x.ads; return { Fecha:r.Fecha, Revenue:(r.Revenue||0)-x.rev, "Ad Spend":adsD, Profit:(r.Profit||0)-(x.net-x.ads), "Net Revenue":(r["Net Revenue"]||0)-x.net, "Ordenes > $0":Math.max(0,(r["Ordenes > $0"]||0)-x.o) }; }
+              const x=diasDe(sacar?todas.filter(prodPasaFiltro):grupo, r.Fecha); return { Fecha:r.Fecha, Revenue:x.rev, "Ad Spend":x.ads, Profit:x.net-x.ads, "Net Revenue":x.net, "Ordenes > $0":x.o };
+            });
+            const sinDias = grupo.filter(p=>!p.dias).length;
+            const profTodas = canalVista==="global" ? (tot.profit||0) : (base.profit||0);
             const nombres = prodFiltro.sel;
-            const titulo = prodFiltro.modo==="sin" ? `Todo menos ${nombres.length===1?nombres[0]:nombres.length+" productos"}` : (nombres.length===1?nombres[0]:`${nombres.length} productos`);
+            const titulo = sacar ? `Todo menos ${nombres.length===1?nombres[0]:nombres.length+" productos"}` : (nombres.length===1?nombres[0]:`${nombres.length} productos`);
             const CARDS = [
               {label:"Profit",      val:fmtM(prof), c:prof, hero:true, accent:prof>=0?MC.green:MC.red, valColor:prof>=0?MC.green:MC.red, hint:prof>=0?"Lo que te dejaron después de la pauta":"Te hicieron perder después de la pauta", spk:fRows.map(r=>r.Profit), zero:true},
               {label:"Revenue",     val:fmtM(rev),  c:rev, hero:true, hint:revTodas>0?`${fmtPct(rev/revTodas)} de lo que vendiste`:"Facturación", spk:fRows.map(r=>r.Revenue)},
               {label:"Ad Spend",    val:fmtM(ads),  c:ads, hero:true, hint:rendData?.adsAtrib?.porAnuncio?"Sus anuncios + su parte de la pauta general":"Pauta repartida por facturación", spk:fRows.map(r=>r["Ad Spend"]), inv:true},
               {label:"Net Revenue", val:fmtM(net),  c:net, hero:true, hint:"Todo descontado, antes de pauta", spk:fRows.map(r=>r["Net Revenue"])},
-              {label:"Unidades",    val:fmtInt(units), c:units, hint:`${fmtInt(ords)} ventas`},
+              {label:"Unidades",    val:fmtInt(units), c:units, hint:`${fmtInt(ords)} venta${ords!==1?"s":""}`},
               {label:"ROAS",        val:ads>0?fmtX(roas):"—", c:roas, hint:`meta ≥ ${metas.roas}x`, bad:ads>0&&roas<metas.roas},
               {label:"Break Even",  val:beRoas>0?fmtX(beRoas):"—", c:beRoas, hint:"ROAS de equilibrio", inv:true, bad:ads>0&&beRoas>0&&roas<beRoas},
               {label:"CPA real",    val:ords>0&&ads>0?fmtM(cpa):"—", c:cpa, hint:"Ad Spend / ventas", inv:true},
@@ -47214,6 +47247,7 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
               {label:"Costos de Productos", val:fmtM(cogs), c:cogs, hint:"COGS"},
               {label:"Comisiones",  val:fmtM(com), c:com, hint:"Plataforma + pago"},
               {label:"Impuestos y envío", val:fmtM(imp+env), c:imp+env, hint:`Impuestos ${fmtM(imp)} · envío ${fmtM(env)}`},
+              ...(sacar&&otros>0.5?[{label:"Costos fijos y otros", val:fmtM(otros), c:otros, hint:"Del Dashboard, no son de un producto"}]:[]),
             ];
             return (<>
               <div style={{fontSize:15,fontWeight:800,color:T.text,letterSpacing:-0.3,marginBottom:4,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
@@ -47221,8 +47255,9 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                 <button onClick={()=>setProdFiltro({modo:prodFiltro.modo, sel:[]})} style={{marginLeft:"auto",fontSize:11,fontWeight:600,height:28,padding:"0 12px",borderRadius:DS.r.full,border:`1px solid ${T.border}`,background:"transparent",color:T.textMd,cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif"}}>Ver todos los productos</button>
               </div>
               <div style={{fontSize:11.5,color:T.textSm,marginBottom:12,lineHeight:1.5}}>
-                {prodFiltro.modo==="sin"&&nombres.length>0&&<>Sacados: {nombres.join(", ")}. </>}
-                Suma de lo que vendió cada producto con sus costos y su pauta. Los costos fijos y los gastos generales no son de un producto y no entran acá.{profTodas!==0&&<> Con todos los productos el profit era {fmtM(profTodas)}.</>}
+                {sacar
+                  ? <>Son los números del Dashboard{canalVista!=="global"?" de este canal":""} sin lo que vendieron y costaron {nombres.join(", ")} (incluida su pauta). Los costos fijos quedan, porque los pagás igual. Sin sacarlos, el profit es {fmtM(profTodas)}.</>
+                  : <>Lo que vendieron estos productos menos su costo, comisiones, impuestos, envío y su pauta. Los costos fijos no son de un producto y no entran acá.</>}
               </div>
               {renderCards(CARDS, "cardsOrderProd")}
               <RendChart T={T} rows={fRows} cv={cv} fmtM={fmtM} fmtDate={fmtDate}/>
