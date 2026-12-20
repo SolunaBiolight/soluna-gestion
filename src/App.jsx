@@ -18197,6 +18197,19 @@ function ConfigScreen({T, user, onBack, onNavigate, darkMode, onToggleDark, orgs
   const shStore=userDoc?.stores?.find(s=>s.type==="shopify");
   const mlStore=userDoc?.stores?.find(s=>s.type==="mercadolibre");
   const mpStore=userDoc?.stores?.find(s=>s.type==="mercadopago");
+  const mpStores=(userDoc?.stores||[]).filter(s=>s.type==="mercadopago");
+  // "Traer de otra tienda": conexiones de las otras tiendas del perfil (solo aparece con 2+ tiendas).
+  const [otrasConex,setOtrasConex]=useState([]);
+  useEffect(()=>{ if(!user?.uid) return; authFetch(`/api/integrations?action=conexiones_otras_tiendas&uid=${user.uid}`).then(r=>r.json()).then(j=>setOtrasConex(Array.isArray(j.conexiones)?j.conexiones:[])).catch(()=>{}); },[user?.uid]);
+  const traerConex=(tipo)=>{ const l=otrasConex.filter(c=>c.tipo===tipo); if(!l.length) return null; return { label:"Traer de otra tienda", onClick: async()=>{
+    const op=l.map((c,i)=>`${i+1}. ${c.tienda} · ${c.nombre}`).join("\n");
+    const r=l.length===1 ? (await appConfirm(`¿Traer ${l[0].nombre} de la tienda ${l[0].tienda}?`,{okLabel:"Traer"})?"1":null) : await appPrompt(`¿Cuál traés? Escribí el número:\n\n${op}`);
+    const c=l[parseInt(r)-1]; if(!c) return;
+    setSaving(true);
+    try { const j=await authFetch(`/api/integrations?action=conexion_traer&uid=${user.uid}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({tienda_uid:c.tienda_uid,tipo:c.tipo,id:c.id})}).then(r=>r.json());
+      if(j.error) appAlert(j.error); else { setMsg("Conexión traída. Recargando…"); setTimeout(()=>window.location.reload(),900); } }
+    catch(e){ appAlert("Error: "+e.message); } finally{ setSaving(false); }
+  }}; };
   const impStore=userDoc?.stores?.find(s=>s.type==="impultienda");
   const metaConnected=!!userDoc?.meta_active_account;
   const alertasCfg=userDoc?.alertas||{recordatorio:true,sinrespuesta:true,contenido:true};
@@ -18324,12 +18337,14 @@ function ConfigScreen({T, user, onBack, onNavigate, darkMode, onToggleDark, orgs
               connected:!!mlStore, disabled:!!impStore && !mlStore, brand:"#FFE600", iconBg:"#fff",
               icon:<BrandIcon name="mercadolibre" size={34}/>,
               onConnect:()=>setShowMLModal(true), onDisconnect:()=>disconnectStore("mercadolibre"),
+              extras:[!mlStore&&traerConex("mercadolibre")],
             },
             {
-              key:"mp", group:"Pasarelas", label:"Mercado Pago", sub: mpStore ? (mpStore.nickname||mpStore.email||mpStore.userId) : (shStore ? "La cuenta con la que cobrás en Shopify: lee la comisión real de cada pago" : "Solo hace falta si cobrás por MP fuera de Tienda Nube (Shopify o Impultienda). En Tienda Nube las comisiones se leen solas"),
+              key:"mp", group:"Pasarelas", label:"Mercado Pago", sub: mpStore ? mpStores.map(m=>m.nickname||m.email||m.userId).join(" · ")+(mpStores.length>1?" · se leen todas":"") : (shStore ? "La cuenta con la que cobrás en Shopify: lee la comisión real de cada pago" : "Solo hace falta si cobrás por MP fuera de Tienda Nube (Shopify o Impultienda). En Tienda Nube las comisiones se leen solas"),
               connected:!!mpStore, disabled:false, brand:"#00B1EA", iconBg:"#fff",
               icon:<BrandIcon name="mercadopago" size={30}/>,
               onConnect:connectMP, onDisconnect:disconnectMP,
+              extras:[traerConex("mercadopago"), mpStore&&{label:"Agregar otra cuenta",onClick:connectMP}],
             },
             {
               // Cobros con Stripe (productos digitales, dropshipping global…): clave
@@ -18339,6 +18354,12 @@ function ConfigScreen({T, user, onBack, onNavigate, darkMode, onToggleDark, orgs
               sub: userDoc?.stripeCobros?.conectado ? `Conectado${userDoc.stripeCobros.modo==="test"?" · modo prueba":""} · lee la comisión real de cada cobro` : "Si cobrás con Stripe: Growith lee la comisión real de cada venta (clave de solo lectura)",
               connected:!!userDoc?.stripeCobros?.conectado, disabled:false, brand:"#635BFF", iconBg:"#fff",
               icon:<BrandIcon name="stripe" size={30}/>,
+              extras:[!userDoc?.stripeCobros?.conectado&&traerConex("stripe"), userDoc?.stripeCobros?.conectado&&{label:"Agregar otra cuenta",onClick:async()=>{
+                const k=await appPrompt("Clave restringida (rk_live_…) de la OTRA cuenta de Stripe. Las dos quedan vinculadas: cada venta toma la comisión de la cuenta que la cobró y los reclamos viejos se siguen leyendo.");
+                if(!k||!String(k).trim()) return;
+                const nom=await appPrompt("Nombre para reconocerla (ej: Stripe nuevo)")||"";
+                try{ const j=await authFetch(`/api/impultienda?action=config_set&uid=${user.uid}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({stripe_key_extra:String(k).trim(),stripe_nombre:String(nom).trim()||undefined})}).then(r=>r.json()); if(j.error) appAlert(j.error); else setMsg("Cuenta de Stripe agregada."); }catch(e){ appAlert("Error: "+e.message); }
+              }}],
               onConnect: async ()=>{
                 const k = await appPrompt("Pegá una clave RESTRINGIDA de Stripe (rk_live_…).\n\nEn Stripe: Desarrolladores → Claves de API → Crear clave restringida, con permiso de LECTURA en Balance transactions, Charges, Refunds y Disputes. Se guarda cifrada y Growith no puede cobrar ni mover plata con ella.","",{okLabel:"Conectar"});
                 if(!k||!String(k).trim()) return;
@@ -18357,6 +18378,7 @@ function ConfigScreen({T, user, onBack, onNavigate, darkMode, onToggleDark, orgs
               key:"meta", group:"Publicidad", label:"Meta Ads", sub: metaConnected ? "Facebook + Instagram" : (META_OAUTH_OK ? "Facebook + Instagram: conectá en un clic y el gasto entra solo al Dashboard" : "Facebook + Instagram: campañas, análisis y el gasto en tu Dashboard"),
               connected:!!metaConnected, disabled:false, brand:"#1877F2", iconBg:"#fff",
               icon:<BrandIcon name="meta" size={30}/>,
+              extras:[traerConex("meta")],
               // Mientras META_OAUTH_OK sea false el modal abre directo en la
               // conexión manual (con el botón de Facebook visible pero apagado).
               onConnect:()=>{setMetaMode(META_OAUTH_OK?"oauth":"token");setShowMetaModal(true);}, onDisconnect:disconnectMeta,
@@ -18503,6 +18525,7 @@ function ConfigScreen({T, user, onBack, onNavigate, darkMode, onToggleDark, orgs
                     </div>
                     <div style={{fontSize:11.5,color:T.textSm,marginTop:3,lineHeight:1.45}}>{p.sub}</div>
                   </div>
+                  {(p.extras||[]).filter(Boolean).map((x,i)=><button key={i} onClick={x.onClick} disabled={saving} style={{fontSize:12,padding:"7px 12px",borderRadius:8,border:`1px solid ${T.border}`,background:"transparent",color:T.text,fontWeight:600,cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif",flexShrink:0,marginRight:6}}>{x.label}</button>)}
                   {p.connected
                     ? <button onClick={p.onDisconnect} disabled={saving} style={{fontSize:12,padding:"7px 14px",borderRadius:8,border:`1px solid ${T.red}44`,background:"transparent",color:T.red,fontWeight:600,cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif",flexShrink:0}}>Desvincular</button>
                     : p.soon

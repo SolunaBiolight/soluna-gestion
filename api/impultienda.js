@@ -519,14 +519,17 @@ async function mpComisiones(db, uid, ordenes, desdeMs, hastaMs) {
   // Mercado Pago Checkout llega como "mercadopago"; la tarjeta cobrada por MP llega como "card" (u otro método):
   // también se buscan en MP las que Stripe no cruzó. El cruce exige mail + monto + ±10 min, así que no hay falsos.
   const deMp = ordenes.filter(o => !o.mp?.v3 && o.stripe?.fee == null && o.pasarela !== "stripe");
-  let tok = null;
-  try { tok = await getValidMLToken(db, uid); } catch (_) {}
-  if (!tok?.accessToken) return { conectado: false };
+  // Todas las cuentas de Mercado Pago conectadas (varias si se está cambiando de cuenta de a poco).
+  const ust = (await db.collection("users").doc(uid).get()).data()?.stores || [];
+  const ids = [...new Set(ust.filter(x => x.type === "mercadopago").map(x => String(x.userId)))];
+  const toks = [];
+  for (const id of ids.length ? ids : [null]) { try { const t = await getValidMLToken(db, uid, id); if (t?.accessToken && !toks.some(x => x.accessToken === t.accessToken)) toks.push(t); } catch (_) {} }
+  if (!toks.length) return { conectado: false };
   const pagos = [];
   try {
-    for (let off = 0; off < 2000; off += 100) {
+    for (const tk of toks) for (let off = 0; off < 2000; off += 100) {
       const u = `https://api.mercadopago.com/v1/payments/search?status=approved&sort=date_created&criteria=desc&range=date_created&begin_date=${encodeURIComponent(new Date(desdeMs - 900000).toISOString())}&end_date=${encodeURIComponent(new Date(hastaMs + 900000).toISOString())}&limit=100&offset=${off}`;
-      const j = await (await fetch(u, { headers: { Authorization: `Bearer ${tok.accessToken}` } })).json();
+      const j = await (await fetch(u, { headers: { Authorization: `Bearer ${tk.accessToken}` } })).json();
       pagos.push(...(j.results || []));
       if (!j.results || j.results.length < 100) break;
     }

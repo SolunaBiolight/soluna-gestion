@@ -8,7 +8,7 @@
 import { initializeApp, cert, getApps } from "firebase-admin/app";
 import { computeRates as andreaniComputeRates } from "./shopify-rates.js";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
-import { guardUid, verifyAuth, guardCron } from "./_auth.js";
+import { guardUid, verifyAuth, guardCron, requireUid } from "./_auth.js";
 import { ensureShopifyToken, shopifyTokenFields, refreshAllShopifyTokens } from "./integrations/_shared.js";
 import { isPlatformAdmin } from "./andreani.js";
 import { signState } from "./tn-callback.js";
@@ -778,7 +778,8 @@ async function mercadolibreOauthCallback(req, res, db) {
     const esMp = pending.proposito === "mp";
     // Cuenta de cobro (MP): una sola por cuenta de Growith → reemplaza la anterior.
     const stores = esMp
-      ? currentStores.filter(s => s.type !== "mercadopago")
+      // Varias cuentas de Mercado Pago (cambio de cuenta de a poco): solo se reemplaza la MISMA cuenta.
+      ? currentStores.filter(s => !(s.type === "mercadopago" && String(s.userId) === String(user_id)))
       : currentStores.filter(s => !(s.type === "mercadolibre" && String(s.userId) === String(user_id)));
     stores.push({
       type: esMp ? "mercadopago" : "mercadolibre",
@@ -846,6 +847,20 @@ export async function getValidMLToken(db, uid, targetUserId = null) {
     ? (mls.find(s => String(s.userId) === String(targetUserId)) || mls[0])
     : mls[0];
   if (!ml) return null;
+
+  // Conexión traída de otra tienda: el token vive (y se renueva) en la tienda de origen.
+  if (ml.vinculoDe && ml.vinculoDe !== uid && !(ml.expiresAt && Date.now() < ml.expiresAt)) {
+    const t = await getValidMLToken(db, ml.vinculoDe, ml.userId);
+    if (t?.accessToken && String(t.userId) === String(ml.userId)) {
+      const src = ((await db.collection("users").doc(ml.vinculoDe).get()).data()?.stores || []).find(s => s.type === ml.type && String(s.userId) === String(ml.userId));
+      if (src) {
+        const newStores = stores.map(s => (s.type === ml.type && String(s.userId) === String(ml.userId)) ? { ...s, accessToken: src.accessToken, refreshToken: src.refreshToken, expiresAt: src.expiresAt } : s);
+        await userRef.update({ stores: newStores }).catch(() => {});
+      }
+      return t;
+    }
+    throw new Error("La conexión vinculada de la otra tienda no responde: reconectala en la tienda de origen.");
+  }
 
   if (ml.expiresAt && Date.now() < ml.expiresAt) {
     return { accessToken: ml.accessToken, userId: ml.userId };
@@ -1487,6 +1502,74 @@ export default async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end(); // preflight sin auth
 
   const { platform, action } = req.query;
+
+  // ── Traer una conexión de OTRA tienda del mismo perfil (como "Traer CUIT" del Facturador) ──
+  // Solo el dueño del perfil. Mercado Libre / Mercado Pago quedan VINCULADOS a la tienda de origen
+  // (vinculoDe): el refresh token de ML es de un solo uso, copiarlo haría que una de las dos tiendas
+  // pierda la conexión en la próxima renovación. Meta y Stripe se copian (tokens largos / clave fija).
+  if (action === "conexiones_otras_tiendas" || action === "conexion_traer") {
+    const db = initAdmin();
+    const uid = String(req.query.uid || "");
+    const yo = await requireUid(req, uid);
+    if (yo && yo.ok === false) return res.status(yo.code || 403).json({ error: yo.error });
+    const perfil = yo.user?.uid;
+    if (!perfil) return res.status(401).json({ error: "Sesión inválida" });
+    const esDueno = (d, id) => id === perfil ? !(d.ownerUid && d.ownerUid !== perfil) : d.ownerUid === perfil;
+    const [selfS, propias] = await Promise.all([db.collection("users").doc(perfil).get(), db.collection("users").where("ownerUid", "==", perfil).get()]);
+    const tiendas = [...(selfS.exists ? [selfS] : []), ...propias.docs.filter(d => d.id !== perfil)]
+      .filter(d => d.id !== uid && esDueno(d.data() || {}, d.id) && d.data()?.deleted !== true && d.data()?.tiendaEliminada !== true);
+    const nombreT = (d) => d.data().nombreTienda || d.data().nombre || d.data().email || "Tienda";
+    const conexionesDe = async (t) => {
+      const d = t.data() || {}; const out = [];
+      for (const st of d.stores || []) {
+        if (st.type === "mercadopago" || st.type === "mercadolibre") out.push({ tipo: st.type, id: String(st.userId || ""), nombre: st.nickname || st.storeName || st.email || String(st.userId || "") });
+      }
+      const ma = await db.collection("users").doc(t.id).collection("meta_accounts").get().catch(() => ({ docs: [] }));
+      for (const m of ma.docs) { const x = m.data() || {}; if (x.access_token && !x.token_invalid) out.push({ tipo: "meta", id: m.id, nombre: `${x.user_name || "Meta"}${x.ad_account_name ? " · " + x.ad_account_name : ""}` }); }
+      const ic = await db.collection("users").doc(t.id).collection("impultienda_cfg").doc("main").get().catch(() => null);
+      if (ic?.exists && ic.data()?.stripeEnc) out.push({ tipo: "stripe", id: "principal", nombre: `Stripe${(ic.data().stripeExtra || []).length ? ` (+${ic.data().stripeExtra.length} cuentas)` : ""}` });
+      return out;
+    };
+    if (action === "conexiones_otras_tiendas") {
+      const out = [];
+      for (const t of tiendas) for (const c of await conexionesDe(t)) out.push({ ...c, tienda_uid: t.id, tienda: nombreT(t) });
+      return res.json({ conexiones: out });
+    }
+    if (req.method !== "POST") return res.status(405).json({ error: "POST" });
+    let b = req.body || {}; if (typeof b === "string") { try { b = JSON.parse(b); } catch (_) { b = {}; } }
+    const desde = tiendas.find(t => t.id === String(b.tienda_uid || ""));
+    if (!desde) return res.status(403).json({ error: "Esa tienda no es tuya (solo el dueño del perfil puede traer conexiones de otra tienda)." });
+    const tipo = String(b.tipo || ""), id = String(b.id || "");
+    const dstRef = db.collection("users").doc(uid);
+    const dst = (await dstRef.get()).data() || {};
+    if (tipo === "mercadopago" || tipo === "mercadolibre") {
+      const src = (desde.data().stores || []).find(x => x.type === tipo && String(x.userId) === id);
+      if (!src) return res.status(404).json({ error: "Esa conexión ya no está en la otra tienda." });
+      const stores = dst.stores || [];
+      if (stores.some(x => x.type === tipo && String(x.userId) === id)) return res.status(409).json({ error: "Esa cuenta ya está conectada en esta tienda." });
+      const copia = { ...src, vinculoDe: desde.id, traidoAt: new Date().toISOString() };
+      const extra = tipo === "mercadopago" ? { margenesMlMp: id } : {};
+      await dstRef.set({ stores: [...stores, copia], ...extra }, { merge: true });
+      return res.json({ ok: true });
+    }
+    if (tipo === "meta") {
+      const s = await db.collection("users").doc(desde.id).collection("meta_accounts").doc(id).get();
+      if (!s.exists) return res.status(404).json({ error: "Esa cuenta de Meta ya no está en la otra tienda." });
+      await dstRef.collection("meta_accounts").doc(id).set({ ...s.data(), traido_de: { tienda_uid: desde.id, at: new Date().toISOString() } }, { merge: true });
+      if (!dst.meta_active_account) await dstRef.set({ meta_active_account: id }, { merge: true });
+      return res.json({ ok: true });
+    }
+    if (tipo === "stripe") {
+      const s = await db.collection("users").doc(desde.id).collection("impultienda_cfg").doc("main").get();
+      const x = s.data() || {};
+      if (!x.stripeEnc) return res.status(404).json({ error: "La otra tienda ya no tiene Stripe." });
+      await dstRef.collection("impultienda_cfg").doc("main").set({ stripeEnc: x.stripeEnc, stripeExtra: x.stripeExtra || [] }, { merge: true });
+      const sc = desde.data().stripeCobros;
+      await dstRef.set({ stripeCobros: sc || { conectado: true, at: new Date().toISOString(), modo: "live" } }, { merge: true });
+      return res.json({ ok: true });
+    }
+    return res.status(400).json({ error: "Tipo de conexión no soportado" });
+  }
 
   if (!platform || !PLATFORMS.includes(platform)) {
     return res.status(400).json({
