@@ -1349,7 +1349,7 @@ export default async function handler(req, res) {
       return res.json({
         url: `https://${host}/api/impultienda?action=webhook&k=${cfg.hookKey}`,
         tieneFirma: !!cfg.secretEnc, tieneStripe: !!cfg.stripeEnc, stripeExtra: (cfg.stripeExtra || []).map(x => ({ nombre: x.nombre, at: x.at })),
-        feePct: cfg.feePct ?? 2.9, feeFijo: cfg.feeFijo ?? 0.3, extraPct: cfg.extraPct || {}, tieneMp: await (async () => { try { return !!(await getValidMLToken(db, uid))?.accessToken; } catch (_) { return false; } })(), gastosFijos: cfg.gastosFijos || [],
+        feePct: cfg.feePct ?? 2.9, feeFijo: cfg.feeFijo ?? 0.3, extraPct: cfg.extraPct || {}, tieneMp: await (async () => { try { return !!(await getValidMLToken(db, uid))?.accessToken; } catch (_) { return false; } })(), mpCuentas: (((await db.collection("users").doc(uid).get()).data()?.stores) || []).filter(x => x.type === "mercadopago").map(x => ({ nombre: x.nickname || x.email || String(x.userId), id: String(x.userId), vinculada: !!x.vinculoDe })), gastosFijos: cfg.gastosFijos || [],
         paises: cfg.paises || {}, dominios: cfg.dominios || {}, tiendas, ordenes: os.size, ultimaPrueba: cfg.ultimaPrueba || null,
       });
     }

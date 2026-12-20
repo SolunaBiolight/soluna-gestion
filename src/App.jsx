@@ -19556,37 +19556,41 @@ function ImpultiendaConexion({T,uid,onCambio}){
       </Card>
       <Card T={T}>
         <div style={tit}>2. Comisiones de cobro</div>
-        <div style={txt}><b>Mercado Pago:</b> conectalo en Config → Integraciones → Mercado Pago y Growith lee la comisión real de cada venta cobrada por ahí.<br/><b>Stripe:</b> en Stripe → Desarrolladores → Claves de API → Crear clave restringida, con permiso de <b>lectura</b> en Balance transactions, Charges, Refunds y Disputes. Pegala acá: se guarda cifrada.<br/>Mientras una venta no se cruza con su cobro, se usa la comisión estimada.</div>
-        <div style={{display:"flex",gap:DS.sp.sm,flexWrap:"wrap"}}>
-          <input type="password" value={stripeKey} onChange={e=>setStripeKey(e.target.value)} placeholder={cfg?.tieneStripe?"Clave de Stripe guardada (pegá otra para cambiarla)":"rk_live_…"} style={{...inp,flex:1,minWidth:240}}/>
-          <Btn T={T} onClick={()=>guardar()} disabled={guardando||!stripeKey.trim()}>Guardar clave</Btn>
-          {cfg?.tieneStripe && <Btn T={T} variant="ghost" onClick={()=>guardar({stripe_key:null})} disabled={guardando}>Quitar</Btn>}
+        <div style={txt}>Growith lee la comisión real de cada venta en la cuenta que la cobró. Podés tener varias cuentas de Mercado Pago y de Stripe (por ejemplo si estás cambiando de cuenta de a poco): dejalas todas vinculadas, así los reembolsos y disputas de ventas viejas se siguen leyendo.</div>
+        <div style={{border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px",marginBottom:DS.sp.md}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}><BrandIcon name="mercadopago" size={20}/><b style={{color:T.text,fontSize:DS.font.base}}>Mercado Pago</b><span style={{fontSize:DS.font.sm,color:(cfg?.mpCuentas||[]).length?T.green:T.textSm}}>{(cfg?.mpCuentas||[]).length?`${cfg.mpCuentas.length} ${cfg.mpCuentas.length===1?"cuenta":"cuentas"}`:"sin conectar"}</span></div>
+          {(cfg?.mpCuentas||[]).map((m,i)=>(<div key={i} style={{fontSize:DS.font.sm,color:T.text,padding:"3px 0"}}>{m.nombre} <span style={{color:T.textSm}}>· ID {m.id}{m.vinculada?" · traída de otra tienda":""}</span></div>))}
+          <div style={{marginTop:8}}><Btn T={T} size="sm" variant="secondary" onClick={()=>{ window.location.hash="#/config/integraciones"; }}>{(cfg?.mpCuentas||[]).length?"Agregar otra cuenta o traer de otra tienda":"Conectar o traer de otra tienda"}</Btn></div>
         </div>
-        {cfg?.tieneStripe && (
-          <div style={{marginTop:DS.sp.md,padding:"10px 12px",border:`1px solid ${T.border}`,borderRadius:12}}>
-            <div style={{fontSize:DS.font.sm,fontWeight:600,color:T.text,marginBottom:4}}>Otras cuentas de Stripe</div>
-            <div style={{fontSize:DS.font.sm,color:T.textSm,lineHeight:1.5,marginBottom:8}}>Si estás cambiando de cuenta de Stripe de a poco, vinculá las dos: cada venta toma la comisión de la cuenta que la cobró, y los reembolsos y disputas de ventas viejas se siguen leyendo de la cuenta vieja. No la saques aunque ya no cobres con ella.</div>
-            {(cfg?.stripeExtra||[]).map((x,i)=>(
-              <div key={i} style={{display:"flex",alignItems:"center",gap:8,fontSize:DS.font.sm,color:T.text,marginBottom:6}}>
-                <span style={{flex:1}}>{x.nombre} <span style={{color:T.textSm}}>· vinculada {String(x.at||"").slice(0,10)}</span></span>
-                <Btn T={T} size="sm" variant="ghost" onClick={()=>{ if(confirm(`¿Desvincular ${x.nombre}? Los reclamos de ventas cobradas con esa cuenta dejan de leerse.`)) guardar({stripe_extra_quitar:i}); }} disabled={guardando}>Quitar</Btn>
-              </div>))}
-            <div style={{display:"flex",gap:DS.sp.sm,flexWrap:"wrap"}}>
-              <input value={stripeExtraNom} onChange={e=>setStripeExtraNom(e.target.value)} placeholder="Nombre (ej: Stripe nuevo)" style={{...inp,width:170}}/>
-              <input type="password" value={stripeExtraKey} onChange={e=>setStripeExtraKey(e.target.value)} placeholder="rk_live_… de la otra cuenta" style={{...inp,flex:1,minWidth:200}}/>
-              <Btn T={T} size="sm" variant="secondary" onClick={async()=>{ await guardar({stripe_key_extra:stripeExtraKey.trim(),stripe_nombre:stripeExtraNom.trim()||undefined}); setStripeExtraKey(""); setStripeExtraNom(""); }} disabled={guardando||!stripeExtraKey.trim()}>Agregar cuenta</Btn>
-            </div>
+        <div style={{border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px"}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}><BrandIcon name="stripe" size={20}/><b style={{color:T.text,fontSize:DS.font.base}}>Stripe</b><span style={{fontSize:DS.font.sm,color:cfg?.tieneStripe?T.green:T.textSm}}>{cfg?.tieneStripe?`${1+(cfg?.stripeExtra||[]).length} ${(cfg?.stripeExtra||[]).length?"cuentas":"cuenta"}`:"sin conectar"}</span></div>
+          {cfg?.tieneStripe && <div style={{display:"flex",alignItems:"center",gap:8,fontSize:DS.font.sm,color:T.text,padding:"3px 0"}}><span style={{flex:1}}>Principal</span><Btn T={T} size="sm" variant="ghost" onClick={()=>{ if(confirm("¿Quitar la cuenta principal de Stripe?")) guardar({stripe_key:null}); }} disabled={guardando}>Quitar</Btn></div>}
+          {(cfg?.stripeExtra||[]).map((x,i)=>(
+            <div key={i} style={{display:"flex",alignItems:"center",gap:8,fontSize:DS.font.sm,color:T.text,padding:"3px 0"}}>
+              <span style={{flex:1}}>{x.nombre} <span style={{color:T.textSm}}>· vinculada {String(x.at||"").slice(0,10)}</span></span>
+              <Btn T={T} size="sm" variant="ghost" onClick={()=>{ if(confirm(`¿Desvincular ${x.nombre}? Los reclamos de ventas cobradas con esa cuenta dejan de leerse.`)) guardar({stripe_extra_quitar:i}); }} disabled={guardando}>Quitar</Btn>
+            </div>))}
+          <div style={{fontSize:DS.font.sm,color:T.textSm,lineHeight:1.5,margin:"8px 0"}}>Clave restringida de Stripe (Desarrolladores → Claves de API → Crear clave restringida) con permiso de <b>lectura</b> en Balance transactions, Charges, Refunds y Disputes. Se guarda cifrada.</div>
+          {!cfg?.tieneStripe ? (
+          <div style={{display:"flex",gap:DS.sp.sm,flexWrap:"wrap"}}>
+            <input type="password" value={stripeKey} onChange={e=>setStripeKey(e.target.value)} placeholder="rk_live_…" style={{...inp,flex:1,minWidth:240}}/>
+            <Btn T={T} onClick={()=>guardar()} disabled={guardando||!stripeKey.trim()}>Conectar</Btn>
+          </div>) : (
+          <div style={{display:"flex",gap:DS.sp.sm,flexWrap:"wrap"}}>
+            <input value={stripeExtraNom} onChange={e=>setStripeExtraNom(e.target.value)} placeholder="Nombre (ej: Stripe nuevo)" style={{...inp,width:170}}/>
+            <input type="password" value={stripeExtraKey} onChange={e=>setStripeExtraKey(e.target.value)} placeholder="rk_live_… de otra cuenta" style={{...inp,flex:1,minWidth:200}}/>
+            <Btn T={T} size="sm" variant="secondary" onClick={async()=>{ await guardar({stripe_key_extra:stripeExtraKey.trim(),stripe_nombre:stripeExtraNom.trim()||undefined}); setStripeExtraKey(""); setStripeExtraNom(""); }} disabled={guardando||!stripeExtraKey.trim()}>Agregar otra cuenta</Btn>
           </div>)}
+        </div>
         {cfg?.tieneStripe ? (
-          <div style={{marginTop:DS.sp.md,fontSize:DS.font.sm,color:T.green,lineHeight:1.55}}>Stripe conectado: Growith toma la comisión real de cada venta. Las pocas que no se pueden cruzar con su cobro (por ejemplo, ventas importadas sin email) usan el promedio real de tus comisiones de Stripe, no un % cargado a mano.</div>
+          <div style={{marginTop:DS.sp.md,fontSize:DS.font.sm,color:T.textSm,lineHeight:1.55}}>Las pocas ventas que no se pueden cruzar con su cobro usan el promedio real de tus comisiones de Stripe.</div>
         ) : (
         <div style={{display:"flex",gap:DS.sp.sm,alignItems:"center",marginTop:DS.sp.md,flexWrap:"wrap"}}>
-          <span style={{fontSize:DS.font.sm,color:T.textMd}}>Comisión estimada:</span>
+          <span style={{fontSize:DS.font.sm,color:T.textMd}}>Comisión estimada (sin Stripe conectado):</span>
           <input value={fee.pct} onChange={e=>setFee({...fee,pct:e.target.value})} style={{...inp,width:70}}/><span style={{fontSize:DS.font.sm,color:T.textSm}}>% +</span>
           <input value={fee.fijo} onChange={e=>setFee({...fee,fijo:e.target.value})} style={{...inp,width:70}}/><span style={{fontSize:DS.font.sm,color:T.textSm}}>US$ por venta</span>
           <Btn T={T} size="sm" variant="secondary" onClick={()=>guardar()} disabled={guardando}>Guardar</Btn>
         </div>)}
-        <div style={{marginTop:DS.sp.sm,fontSize:DS.font.sm,color:cfg?.tieneMp?T.green:T.textMd,lineHeight:1.55}}>{cfg?.tieneMp?"Mercado Pago conectado: Growith toma la comisión real de cada venta cobrada por MP, con Checkout o con tarjeta.":"Mercado Pago no está conectado: conectalo en Config → Integraciones → Mercado Pago para ver la comisión real."}</div>
         <div style={{marginTop:DS.sp.md,fontSize:DS.font.sm,color:T.textMd,lineHeight:1.55}}><b>Porcentaje extra por medio de pago</b>: lo que pagás encima de la comisión (cueva para retirar, compra de facturas, Ingresos Brutos). Se suma a la comisión de cada venta de ese medio.</div>
         <div style={{display:"flex",gap:DS.sp.sm,alignItems:"center",marginTop:DS.sp.sm,flexWrap:"wrap"}}>
           <span style={{fontSize:DS.font.sm,color:T.textMd}}>Stripe +</span>
@@ -19597,19 +19601,7 @@ function ImpultiendaConexion({T,uid,onCambio}){
         </div>
       </Card>
       <Card T={T}>
-        <div style={tit}>3. Tus tiendas y su código</div>
-        <div style={txt}>Las tiendas se agregan solas a medida que entran ventas de Impultienda. Acá elegís el código de cada una: Growith le asigna las campañas que tengan ese código en el nombre (por ejemplo "IT | Mi producto"). Puede ser un país (IT, PL), varios separados por espacio (RO MD) o cualquier otra etiqueta que uses en tus campañas (VERANO, EBOOK2). En <b>Dominio</b> pegá la dirección de la tienda (la de Impultienda o el dominio propio que tengas verificado): un anuncio cuyo link lleve ahí se asigna a esa tienda aunque la venta llegue sin UTM.</div>
-        {Object.keys(cfg?.tiendas||{}).length===0 ? <div style={{fontSize:DS.font.sm,color:T.textSm,marginBottom:DS.sp.sm}}>Todavía no entraron ventas: las tiendas aparecen solas con la primera.</div> :
-          Object.entries(cfg.tiendas).map(([id,ti])=>(
-            <div key={id} style={{display:"flex",gap:DS.sp.sm,alignItems:"center",padding:"6px 0",borderBottom:`1px solid ${T.borderL||T.border}`}}>
-              <span style={{flex:1,fontSize:DS.font.base,color:T.text,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{ti.nombre||id}</span>
-              <input value={paises[id]||""} onChange={e=>setPaises({...paises,[id]:e.target.value.toUpperCase()})} placeholder="IT" title="País, varios (RO MD) u otra etiqueta de tus campañas" style={{...inp,width:110}}/>
-              <input value={dominios[id]||""} onChange={e=>setDominios({...dominios,[id]:e.target.value})} placeholder="Dominio · mitienda.com" title="Dominio de la tienda (varios separados por espacio): los anuncios que lleven a ese dominio son de esta tienda" style={{...inp,width:220}}/>
-            </div>))}
-        {Object.keys(cfg?.tiendas||{}).length>0 && <div style={{marginTop:DS.sp.sm}}><Btn T={T} size="sm" onClick={()=>guardar()} disabled={guardando}>Guardar códigos y dominios</Btn></div>}
-      </Card>
-      <Card T={T}>
-        <div style={tit}>4. Gastos fijos mensuales</div>
+        <div style={tit}>3. Gastos fijos mensuales</div>
         <div style={txt}>Herramientas, sueldos, suscripciones: lo que pagás todos los meses aunque no vendas. Growith lo reparte por día y lo resta en "Profit neto".</div>
         {(gFijos||[]).map((g,ix)=>(
           <div key={ix} style={{display:"flex",gap:DS.sp.sm,alignItems:"center",padding:"4px 0"}}>
@@ -19622,20 +19614,6 @@ function ImpultiendaConexion({T,uid,onCambio}){
           <Btn T={T} size="sm" onClick={()=>guardar({gastosFijos:(gFijos||[]).map(g=>({nombre:g.nombre,monto:Number(String(g.monto).replace(",","."))||0}))})} disabled={guardando}>Guardar gastos fijos</Btn>
           <span style={{fontSize:DS.font.sm,color:T.textSm}}>Total: US$ {(gFijos||[]).reduce((a,g)=>a+(Number(String(g.monto).replace(",","."))||0),0).toLocaleString("es-AR",{maximumFractionDigits:2})} por mes</span>
         </div>
-      </Card>
-      <Card T={T}>
-        <div style={tit}>5. Cargar todas tus tiendas con Claude</div>
-        <div style={txt}>Si tenés muchas tiendas, pedíselas a Claude: conectale el conector de <b>Impultienda</b> (y el de <b>Growith</b>, para preguntarle después por tus números), pegale este pedido, y la lista que te devuelva pegala acá abajo.</div>
-        <div style={{display:"flex",gap:DS.sp.sm,flexWrap:"wrap",marginBottom:DS.sp.md}}>
-          <Btn T={T} size="sm" variant="secondary" onClick={()=>{ try{ navigator.clipboard.writeText(GH_IMP_PROMPT_TIENDAS); toast("Pedido copiado","success"); }catch(_){} }}>Copiar el pedido para Claude</Btn>
-          <Btn T={T} size="sm" variant="secondary" onClick={()=>{ window.location.hash="#/claude"; }}>Conectar Claude a Growith</Btn>
-        </div>
-        <textarea value={pegado} onChange={e=>setPegado(e.target.value)} placeholder={'Pegá acá lo que te devolvió Claude, por ejemplo:\n[{"id":"2fc6…","nombre":"Mi tienda (ITA)","pais":"IT"}]'} rows={5} style={{...inp,width:"100%",fontFamily:"ui-monospace,monospace",fontSize:DS.font.md,resize:"vertical"}}/>
-        <div style={{marginTop:DS.sp.sm}}><Btn T={T} size="sm" disabled={guardando||!pegado.trim()} onClick={()=>{
-          const lista=ghImpParsearTiendas(pegado);
-          if(!lista.length){ toast("No pude leer ninguna tienda. Tiene que ser la lista que devuelve Claude (JSON) o una tienda por renglón: id; nombre; país","warning"); return; }
-          guardar({tiendas:Object.fromEntries(lista.map(t=>[t.id||t.nombre,{nombre:t.nombre,pais:t.pais}]))}); setPegado(""); toast(`${lista.length} tiendas cargadas`,"success");
-        }}>Cargar estas tiendas</Btn></div>
       </Card>
     </div>
   );
