@@ -33490,7 +33490,7 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                                 }
                                 <span style={{fontSize:10,color:T.textSm,minWidth:68}}>{fechaHora}</span>
                                 {plat==="impultienda"
-                                  ? <span title="Productos digitales · cobrada por Mercado Pago (en pesos)" style={{display:"inline-flex",flexShrink:0}}><BrandIcon name="mercadopago" size={17}/></span>
+                                  ? <span title="Impultienda (productos digitales) · cobrada por Mercado Pago, en pesos" style={{display:"inline-flex",gap:4,flexShrink:0}}><BrandIcon name="impultienda" size={17}/><BrandIcon name="mercadopago" size={17}/></span>
                                   : PLATFORM[plat]
                                   ? <span title={PLATFORM[plat].label} style={{display:"inline-flex",flexShrink:0}}><BrandIcon name={plat} size={17}/></span>
                                   : <span style={{fontSize:10,padding:"2px 8px",borderRadius:5,background:badgeColor(plat)+"1a",color:badgeColor(plat),fontWeight:700,border:`1px solid ${badgeColor(plat)}44`,letterSpacing:0.2,flexShrink:0,whiteSpace:"nowrap"}}>{label}</span>}

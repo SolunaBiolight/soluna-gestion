@@ -450,6 +450,7 @@ const INSTRUCCIONES = `Growith es la app de gestión del e-commerce del usuario 
 - Las herramientas devuelven cifras REALES calculadas por Growith. Citá solo esos números: no estimes ni inventes datos del negocio. Si un dato no está, decilo e indicá en qué sección de Growith verlo (https://www.growithapp.com).
 - Los montos están en pesos argentinos (ARS) salvo que el campo diga USD. "datos_al" indica cuándo se calcularon las cifras: aclaralo si te preguntan por lo más reciente.
 - Respondé en el idioma del usuario (por defecto, español rioplatense con voseo).
+- Facturación: la herramienta facturacion muestra lo emitido en ARCA desde Growith (comprobantes, CAE, notas de crédito, rechazos y piloto automático), solo lectura.
 - Además de los números: referencias (competencia y materiales de marca), canjes (influencers y su contenido), reclamos (voz del cliente, sin datos del comprador) y tareas (del equipo). Son de lectura: los cambios los hace el usuario en Growith.
 - El acceso es de solo lectura, con DOS excepciones: reglas_crear / reglas_editar / reglas_pausar / reglas_borrar cargan las reglas de escala automática de Meta que el usuario te dicte (Growith las corre solo cada 15 min), y meta_accion pausa, activa y cambia presupuestos y pujas (cost cap / bid cap) de Meta cuando la cuenta tiene un token con ads_management (meta_administrador lo indica en "puede_editar"). Sin ese token, cualquier cambio lo hace el usuario desde Growith. Stock, precios y lo demás siempre los cambia el usuario.
 - Para revisar o administrar Meta usá meta_administrador: las ventas, revenue, ROAS, CPA y AOV salen de las ventas reales cruzadas por UTM (no del píxel); gasto, CPC, CTR, CPM, frecuencia, pagos iniciados y retención salen de Meta. Antes de cada meta_accion, explicá el motivo con esos números; nunca actúes sobre campañas que el usuario no te pidió administrar.
@@ -1004,6 +1005,48 @@ function fechaIso(v) {
   return typeof s === "number" ? new Date(s * 1000).toISOString() : null;
 }
 const msDe = (v) => { const f = fechaIso(v); const t = f ? Date.parse(f) : NaN; return isNaN(t) ? 0 : t; };
+// ── Facturación ARCA (solo lectura, sin datos del comprador) ──
+const PLAT_ORDEN = [["TN-", "Tienda Nube"], ["SH-", "Shopify"], ["ML-", "Mercado Libre"], ["IT-", "Impultienda (productos digitales)"], ["MP-", "Mercado Pago"], ["ENV-", "Carga de saldo de envíos"]];
+async function leerFacturacion(db, uid, args = {}) {
+  const AR = "America/Argentina/Buenos_Aires", uRef = db.collection("users").doc(uid);
+  const ymd = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || "")) ? String(v) : null;
+  const hoy = new Intl.DateTimeFormat("en-CA", { timeZone: AR }).format(new Date());
+  const hasta = ymd(args.hasta) || hoy, desde = ymd(args.desde) || new Date(Date.parse(hasta + "T12:00:00Z") - 6 * 86400000).toISOString().slice(0, 10);
+  const dIso = new Date(Date.parse(desde + "T00:00:00-03:00")).toISOString(), hIso = new Date(Date.parse(hasta + "T23:59:59-03:00")).toISOString();
+  const q = String(args.buscar || "").trim().toLowerCase(), qNum = q.replace(/\D/g, "");
+  const horaAR = (iso) => iso ? new Date(iso).toLocaleString("es-AR", { timeZone: AR, hourCycle: "h23" }) : null;
+  const cuitsAll = (await uRef.collection("arca_cuits").get()).docs.map(d => ({ id: d.id, ...d.data() }));
+  const pedido = String(args.cuit || "").replace(/\D/g, "");
+  const cuits = cuitsAll.filter(c => !pedido || c.id === pedido);
+  if (!cuits.length) return { cuits: [], aviso: cuitsAll.length ? "Ese CUIT no está vinculado en Growith." : "No hay ningún CUIT vinculado al Facturador de Growith." };
+  const out = [];
+  for (const c of cuits) {
+    const [comps, ncs, marcas, ap] = await Promise.all([
+      uRef.collection("arca_comprobantes").where("cuit_emisor", "==", c.id).select("emitido_at", "fecha_cbte", "total", "neto", "iva", "orden_id", "nro", "letra", "tipo_cbte", "punto_venta", "cae", "cae_vto", "anulada", "nc_nro", "nd", "nc_parciales_total", "mail_enviado", "ml_uploaded", "recuperado_afip", "exento", "doc_tipo").get(),
+      uRef.collection("arca_notas_credito").select("cuit_emisor", "fecha", "fecha_cbte", "nro", "letra", "punto_venta", "total", "orden_id", "cae", "parcial", "motivo").get().catch(() => ({ docs: [] })),
+      uRef.collection("arca_emisiones").where("cuit_emisor", "==", c.id).get().catch(() => ({ docs: [] })),
+      db.collection("arca_autopilot").doc(`${uid}_${c.id}`).get().catch(() => null),
+    ]);
+    const enRango = (iso) => iso && iso >= dIso && iso <= hIso;
+    const pasa = (x) => q ? [x.orden_id, x.nro, x.nro != null ? String(x.nro).padStart(8, "0") : "", x.cae].filter(v => v != null).map(String).join(" ").toLowerCase().includes(q) || (qNum.length >= 3 && String(x.orden_id || "").replace(/\D/g, "") === qNum) : true;
+    const plat = (o) => (PLAT_ORDEN.find(([p]) => String(o || "").startsWith(p)) || [null, "Manual / otra"])[1];
+    const comprobantes = comps.docs.map(d => d.data()).filter(x => pasa(x) && (q || enRango(x.emitido_at))).sort((a, b) => String(b.emitido_at).localeCompare(String(a.emitido_at))).slice(0, 300)
+      .map(x => ({ venta: x.orden_id || null, plataforma: plat(x.orden_id), comprobante: `${x.letra ? "Factura " + x.letra : "Comprobante"} ${String(x.punto_venta || "").padStart(5, "0")}-${String(x.nro ?? "").padStart(8, "0")}`, fecha_comprobante: x.fecha_cbte || null, emitida_por_growith: horaAR(x.emitido_at), total: x.total ?? null, neto: x.neto ?? null, iva: x.iva ?? null, cae: x.cae || null, cae_vto: x.cae_vto || null,
+        receptor: x.doc_tipo || null, anulada: !!x.anulada, nota_de_credito: x.nc_nro || null, nc_parciales_total: x.nc_parciales_total || 0, mail_enviado: x.mail_enviado ?? null, subida_a_mercado_libre: x.ml_uploaded ?? null, recuperada_de_arca: !!x.recuperado_afip }));
+    const notas = ncs.docs.map(d => d.data()).filter(x => (!x.cuit_emisor || x.cuit_emisor === c.id) && pasa(x) && (q || enRango(x.fecha))).slice(0, 100)
+      .map(x => ({ venta: x.orden_id || null, nota: `NC ${x.letra || ""} ${String(x.punto_venta || "").padStart(5, "0")}-${String(x.nro ?? "").padStart(8, "0")}`, fecha: x.fecha_cbte || horaAR(x.fecha), total: x.total ?? null, cae: x.cae || null, parcial: !!x.parcial, motivo: x.motivo ? sinContacto(x.motivo, 200) : null }));
+    const intentos = marcas.docs.map(d => d.data()).filter(m => m.estado !== "emitido" && pasa(m) && (q || enRango(m.at))).slice(0, 100)
+      .map(m => ({ venta: m.orden_id || null, estado: m.estado === "rechazado" ? "rechazada por ARCA" : m.estado === "en_curso" ? "en curso (o cortada: se libera a los 10 min)" : m.estado, cuando: horaAR(m.at), motivo: m.obs ? sinContacto(m.obs, 300) : null }));
+    const a = ap?.exists ? ap.data() : null;
+    out.push({ cuit: c.id, nombre: c.razon_social || c.razonSocial || c.nombre || null, condicion: c.condicion_iva || c.condicionIva || null,
+      comprobantes, total_comprobantes: comprobantes.length, monto_facturado: Math.round(comprobantes.filter(x => !x.anulada).reduce((s, x) => s + (Number(x.total) || 0), 0) * 100) / 100,
+      notas_de_credito: notas, intentos_fallidos_o_en_curso: intentos,
+      piloto_automatico: a ? { activo: !!a.enabled, ultima_corrida: horaAR(a.ultimaCorrida), ultimo_resultado: a.ultimoResultado ? { cuando: horaAR(a.ultimoResultado.at), emitidas: a.ultimoResultado.emitidas ?? null, errores: a.ultimoResultado.errores ?? null, esperando: a.ultimoResultado.esperando ?? null, pausado: a.ultimoResultado.pausado || null } : null,
+        errores_pendientes: Object.entries(a.erroresPendientes || {}).slice(0, 50).map(([venta, e]) => ({ venta, motivo: sinContacto(e?.obs || "", 300), cuando: horaAR(e?.at), veces: e?.veces || 1, total: e?.total ?? null })) } : null });
+  }
+  return { periodo: q ? `búsqueda "${args.buscar}" en todas las fechas` : `${desde} a ${hasta} (hora Argentina, por momento de emisión)`, cuits: out,
+    nota: "Solo lo emitido desde Growith (o recuperado de ARCA). Lo facturado por fuera de Growith no aparece. Sin datos del comprador." };
+}
 function sinContacto(s, max = 1500) {
   if (!s) return "";
   return String(s)
@@ -1215,6 +1258,9 @@ const TOOLS = [
     "Cambios, devoluciones, reclamos y contracargos (sección Reclamos): los abiertos y los cerrados de los últimos 60 días, con número de pedido, tipo, paso actual y el siguiente, motivo, descripción y resolución, origen (tienda, Mercado Pago, Mercado Libre), responsable, productos, días abierto e historial, más un resumen por paso, tipo y motivo. Es la voz del cliente: qué se rompe, qué no gusta, qué se cambia. NO trae datos del comprador (ni nombre, ni teléfono, ni mail, ni dirección)."),
   tool("tareas", "Tareas del equipo",
     "Tareas del equipo (Tareas y Equipo, kanban y calendario): número, título, estado (Pendiente, En proceso, Bloqueada, En revisión, Entregado, Aprobado), prioridad, responsable y asignados (por nombre), fecha límite y si está vencida, descripción, brief, checklist, links y entregas. Incluye todas las abiertas y las terminadas de los últimos 60 días, ordenadas por fecha límite."),
+  tool("facturacion", "Facturación electrónica (ARCA)",
+    "Lo facturado en ARCA desde Growith (Facturador), solo lectura: por cada CUIT vinculado, los comprobantes emitidos (fecha del comprobante, momento exacto en que Growith lo emitió, tipo y letra, punto de venta y número, total, neto e IVA, CAE y vencimiento, venta de origen con su plataforma —Tienda Nube, Shopify, Mercado Libre, Impultienda/productos digitales, Mercado Pago—, si se anuló, notas de crédito parciales, si se mandó el mail y si se subió a Mercado Libre), las notas de crédito, los intentos rechazados o en curso (con el motivo de ARCA) y el estado del piloto automático (última corrida, emitidas, errores pendientes por venta). Sin nombre, documento ni mail del comprador. Filtros: cuit, desde/hasta (YYYY-MM-DD, hora Argentina; por defecto los últimos 7 días) o buscar (número de venta, de comprobante o CAE, en todas las fechas). Usala para confirmar que una venta se facturó, cuándo y si hubo error.",
+    { type: "object", properties: { ...CLIENTE_OPC, cuit: { type: "string", description: "CUIT emisor (opcional; sin él, todos los vinculados)." }, desde: { type: "string" }, hasta: { type: "string" }, buscar: { type: "string", description: "Número de venta (ej. 7123, TN-7123, IT-…), número de comprobante o CAE." } }, additionalProperties: false }),
   // OJO: tool(name, TÍTULO, descripción, inputSchema). Un argumento de menos
   // deja la descripción como objeto y claude.ai descarta la lista ENTERA
   // ("Este conector no tiene herramientas disponibles"), ver testTools abajo.
@@ -1516,6 +1562,7 @@ async function runTool(db, uid, name, args, origin, grantId) {
   if (name === "referencias") return { fecha_hora_actual: fecha, ...(await leerReferencias(db, uid)) };
   if (name === "canjes") return { fecha_hora_actual: fecha, ...(await leerCanjes(db, uid)) };
   if (name === "reclamos") return { fecha_hora_actual: fecha, ...(await leerReclamos(db, uid)) };
+  if (name === "facturacion") return { fecha_hora_actual: fecha, ...(await leerFacturacion(db, uid, args)) };
   if (name === "tareas") return { fecha_hora_actual: fecha, ...(await leerTareas(db, uid)) };
   return null;
 }
