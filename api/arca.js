@@ -3014,7 +3014,7 @@ async function obtenerPendientes(db, uid, cuitParam, { sinceDate, untilDate, for
           const sumaItems = (o.items || []).reduce((a, i) => a + (Number(i.precio) || 0) * (Number(i.cant) || 1), 0) || 1;
           const factor = total / sumaItems; // los precios de los items vienen en la moneda del vendedor
           ordIMP[orderId] = {
-            _platform: "impultienda", _platform_label: "IT", _order_number: String(o.orden ?? o.order_id),
+            _platform: "impultienda", _platform_label: "MP", _order_number: String(o.orden ?? o.order_id),
             nombre: o.nombre || "", email: o.email || "",
             dni: docRaw, ...clasificarDoc(docRaw),
             total, subtotal: total, descuento: 0, envio: 0,

@@ -33489,7 +33489,9 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                                   : <input type="checkbox" checked={sel} readOnly style={{cursor:"pointer"}}/>
                                 }
                                 <span style={{fontSize:10,color:T.textSm,minWidth:68}}>{fechaHora}</span>
-                                {PLATFORM[plat]
+                                {plat==="impultienda"
+                                  ? <span title="Productos digitales · cobrada por Mercado Pago (en pesos)" style={{display:"inline-flex",flexShrink:0}}><BrandIcon name="mercadopago" size={17}/></span>
+                                  : PLATFORM[plat]
                                   ? <span title={PLATFORM[plat].label} style={{display:"inline-flex",flexShrink:0}}><BrandIcon name={plat} size={17}/></span>
                                   : <span style={{fontSize:10,padding:"2px 8px",borderRadius:5,background:badgeColor(plat)+"1a",color:badgeColor(plat),fontWeight:700,border:`1px solid ${badgeColor(plat)}44`,letterSpacing:0.2,flexShrink:0,whiteSpace:"nowrap"}}>{label}</span>}
                                 {wasAnulada&&<span style={{fontSize:9,padding:"2px 7px",borderRadius:4,background:T.textSm+"22",color:T.textSm,fontWeight:700,whiteSpace:"nowrap",flexShrink:0}}>ANULADA</span>}
