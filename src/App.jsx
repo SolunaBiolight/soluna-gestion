@@ -19487,6 +19487,7 @@ function ImpultiendaConexion({T,uid,onCambio}){
   const [cfg,setCfg]=useState(null);
   const [secret,setSecret]=useState("");
   const [stripeKey,setStripeKey]=useState("");
+  const [stripeExtraKey,setStripeExtraKey]=useState(""); const [stripeExtraNom,setStripeExtraNom]=useState("");
   const [fee,setFee]=useState({pct:"2.9",fijo:"0.3"});
   const [gFijos,setGFijos]=useState(null);
   useEffect(()=>{ if(cfg&&gFijos===null) setGFijos((cfg.gastosFijos||[]).map(g=>({nombre:g.nombre,monto:String(g.monto)}))); /* eslint-disable-next-line */ },[cfg]);
@@ -19538,6 +19539,21 @@ function ImpultiendaConexion({T,uid,onCambio}){
           <Btn T={T} onClick={()=>guardar()} disabled={guardando||!stripeKey.trim()}>Guardar clave</Btn>
           {cfg?.tieneStripe && <Btn T={T} variant="ghost" onClick={()=>guardar({stripe_key:null})} disabled={guardando}>Quitar</Btn>}
         </div>
+        {cfg?.tieneStripe && (
+          <div style={{marginTop:DS.sp.md,padding:"10px 12px",border:`1px solid ${T.border}`,borderRadius:12}}>
+            <div style={{fontSize:DS.font.sm,fontWeight:600,color:T.text,marginBottom:4}}>Otras cuentas de Stripe</div>
+            <div style={{fontSize:DS.font.sm,color:T.textSm,lineHeight:1.5,marginBottom:8}}>Si estás cambiando de cuenta de Stripe de a poco, vinculá las dos: cada venta toma la comisión de la cuenta que la cobró, y los reembolsos y disputas de ventas viejas se siguen leyendo de la cuenta vieja. No la saques aunque ya no cobres con ella.</div>
+            {(cfg?.stripeExtra||[]).map((x,i)=>(
+              <div key={i} style={{display:"flex",alignItems:"center",gap:8,fontSize:DS.font.sm,color:T.text,marginBottom:6}}>
+                <span style={{flex:1}}>{x.nombre} <span style={{color:T.textSm}}>· vinculada {String(x.at||"").slice(0,10)}</span></span>
+                <Btn T={T} size="sm" variant="ghost" onClick={()=>{ if(confirm(`¿Desvincular ${x.nombre}? Los reclamos de ventas cobradas con esa cuenta dejan de leerse.`)) guardar({stripe_extra_quitar:i}); }} disabled={guardando}>Quitar</Btn>
+              </div>))}
+            <div style={{display:"flex",gap:DS.sp.sm,flexWrap:"wrap"}}>
+              <input value={stripeExtraNom} onChange={e=>setStripeExtraNom(e.target.value)} placeholder="Nombre (ej: Stripe nuevo)" style={{...inp,width:170}}/>
+              <input type="password" value={stripeExtraKey} onChange={e=>setStripeExtraKey(e.target.value)} placeholder="rk_live_… de la otra cuenta" style={{...inp,flex:1,minWidth:200}}/>
+              <Btn T={T} size="sm" variant="secondary" onClick={async()=>{ await guardar({stripe_key_extra:stripeExtraKey.trim(),stripe_nombre:stripeExtraNom.trim()||undefined}); setStripeExtraKey(""); setStripeExtraNom(""); }} disabled={guardando||!stripeExtraKey.trim()}>Agregar cuenta</Btn>
+            </div>
+          </div>)}
         {cfg?.tieneStripe ? (
           <div style={{marginTop:DS.sp.md,fontSize:DS.font.sm,color:T.green,lineHeight:1.55}}>Stripe conectado: Growith toma la comisión real de cada venta. Las pocas que no se pueden cruzar con su cobro (por ejemplo, ventas importadas sin email) usan el promedio real de tus comisiones de Stripe, no un % cargado a mano.</div>
         ) : (
@@ -31439,7 +31455,7 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
   const cuitActivo = cuits.find(c => c.cuit === cuitSel);
   // Puntos de venta disponibles: el físico (por defecto) + los adicionales cargados.
   const pvsDisponibles = cuitActivo ? [
-    { numero: parseInt(cuitActivo.punto_venta)||1, exento:false, concepto:1, nombre:"Físicos (21%)" },
+    { numero: parseInt(cuitActivo.punto_venta)||1, exento:cuitActivo.pv_principal_exento===true, concepto:1, nombre:cuitActivo.pv_principal_exento===true?"Consumidor final · IVA exento":"Físicos (21%)" },
     ...((Array.isArray(cuitActivo.puntos_venta)?cuitActivo.puntos_venta:[]).map(p=>({ numero:parseInt(p.numero)||0, exento:!!p.exento, concepto:[2,3].includes(parseInt(p.concepto))?parseInt(p.concepto):1, nombre:p.nombre||`PV ${p.numero}` })).filter(p=>p.numero>0)),
   ] : [];
   const pvElegido = pvEmit || pvsDisponibles[0] || { numero:undefined, exento:false, nombre:"Físicos (21%)" };
@@ -31770,6 +31786,7 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
     fd.append("condicion_fiscal", editCuit.condicion_fiscal||"RESPONSABLE_INSCRIPTO");
     fd.append("punto_venta", String(editCuit.punto_venta||1));
     fd.append("puntos_venta", JSON.stringify(Array.isArray(editCuit.puntos_venta)?editCuit.puntos_venta:[]));
+    fd.append("pv_principal_exento", editCuit.pv_principal_exento===true?"true":"false");
     fd.append("arca_prod", String(editCuit.arca_prod||false));
     fd.append("ingresos_brutos", editCuit.ingresos_brutos||"");
     // Banner: si está vacío "" = quitar, si tiene contenido = guardar, si es undefined = no tocar
@@ -31804,6 +31821,7 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
     fd.append("condicion_fiscal", c.condicion_fiscal||"RESPONSABLE_INSCRIPTO");
     fd.append("punto_venta", String(c.punto_venta||1));
     fd.append("puntos_venta", JSON.stringify(Array.isArray(c.puntos_venta)?c.puntos_venta:[]));
+    if (c.pv_principal_exento!==undefined) fd.append("pv_principal_exento", c.pv_principal_exento===true?"true":"false");
     fd.append("arca_prod", String(c.arca_prod||false));
     fd.append("ingresos_brutos", c.ingresos_brutos||"");
     Object.entries(extras).forEach(([k,v])=>fd.append(k, JSON.stringify(v)));
@@ -35262,8 +35280,13 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                   </select>
                 </div>
                 <div>
-                  <label style={labelS}>Punto de venta (físicos · 21%)</label>
+                  <label style={labelS}>Punto de venta {editCuit.pv_principal_exento?"(IVA exento)":"(físicos · 21%)"}</label>
                   <input value={editCuit.punto_venta||"1"} onChange={e=>setEditCuit({...editCuit,punto_venta:e.target.value.replace(/\D/g,"")})} style={iS}/>
+                  <label style={{display:"flex",alignItems:"center",gap:6,marginTop:8,fontSize:12,color:T.text,cursor:"pointer"}}>
+                    <input type="checkbox" checked={editCuit.pv_principal_exento===true} onChange={e=>setEditCuit({...editCuit,pv_principal_exento:e.target.checked})}/>
+                    Facturar IVA exento (productos digitales)
+                  </label>
+                  {editCuit.pv_principal_exento&&<div style={{fontSize:11,color:T.textSm,marginTop:4}}>Consumidor final · IVA exento. Growith lo aplica en cada factura de este punto de venta; ARCA no lo fija en el punto. Usalo solo si lo que vendés está exento.</div>}
                 </div>
               </div>
               <div style={{border:`1px solid ${T.border}`,borderRadius:10,padding:"12px 14px",background:T.surface}}>

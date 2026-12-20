@@ -294,25 +294,49 @@ async function metaPorHora(db, uid, desde, hasta, elegidas = [], tzU = "America/
   return { porHora: out, sinHora, cuentas: vistas.size, errores, metaDice, campCuenta, nombresCuenta, sinHoraCuenta, adGasto, adToken };
 }
 
+// ── Varias cuentas de Stripe por tienda (migración de cuenta: la vieja sigue para reclamos viejos) ──
+// cfg.stripeEnc = principal; cfg.stripeExtra = [{enc, nombre, at}]. kid = huella corta de la clave (no la expone).
+function stripeCuentas(cfg) {
+  const out = [];
+  const add = (enc, nombre) => { const key = descifrar(enc); if (key && !out.some(c => c.key === key)) out.push({ key, nombre: nombre || null, kid: crypto.createHash("sha256").update(key).digest("hex").slice(0, 10) }); };
+  if (cfg.stripeEnc) add(cfg.stripeEnc, "Principal");
+  for (const x of Array.isArray(cfg.stripeExtra) ? cfg.stripeExtra : []) add(x.enc, x.nombre);
+  return out;
+}
+// Para operar sobre UNA venta: la cuenta donde se cruzó (o.stripe.kid); si no se sabe, se prueban todas.
+async function stripeCuentaDeBt(cfg, bt, kid) {
+  const cs = stripeCuentas(cfg);
+  const orden = kid ? [...cs.filter(c => c.kid === kid), ...cs.filter(c => c.kid !== kid)] : cs;
+  for (const c of orden) {
+    const j = await fetch(`https://api.stripe.com/v1/balance_transactions/${bt}`, { headers: { Authorization: `Bearer ${c.key}` } }).then(r => r.json()).catch(() => ({ error: {} }));
+    if (!j.error) return { ...c, bt: j };
+  }
+  return null;
+}
+
 // ── Stripe: comisión real por venta ──
 // Cruce: balance_transaction (type charge) con el cargo expandido → email del
 // comprador + monto + ±10 min de la aprobación. Ambiguo o sin cruce = estimada.
 async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
-  const key = descifrar(cfg.stripeEnc);
-  if (!key) return { conectado: false };
+  const cuentas = stripeCuentas(cfg);
+  if (!cuentas.length) return { conectado: false };
   const txs = [];
-  let url = `https://api.stripe.com/v1/balance_transactions?limit=100&created[gte]=${Math.floor(desdeMs / 1000) - 900}&created[lte]=${Math.floor(hastaMs / 1000) + 900}&expand[]=data.source`;
-  try {
-    for (let i = 0; i < 30; i++) {
-      const r = await fetch(url, { headers: { Authorization: `Bearer ${key}` } });
-      const j = await r.json();
-      if (j.error) return { conectado: true, error: j.error.message };
-      // Cobros con tarjeta (charge) y con métodos locales o en otra moneda (payment: BLIK, P24, etc.).
-      txs.push(...(j.data || []).filter(t => t.type === "charge" || t.type === "payment"));
-      if (!j.has_more || !j.data?.length) break;
-      url = url.replace(/&starting_after=[^&]*/, "") + `&starting_after=${j.data[j.data.length - 1].id}`;
-    }
-  } catch (e) { return { conectado: true, error: e.message }; }
+  const erroresCuentas = [];
+  // Todas las cuentas vinculadas: cada venta se cruza con el cobro de la cuenta que la cobró.
+  for (const c of cuentas) {
+    let url = `https://api.stripe.com/v1/balance_transactions?limit=100&created[gte]=${Math.floor(desdeMs / 1000) - 900}&created[lte]=${Math.floor(hastaMs / 1000) + 900}&expand[]=data.source`;
+    try {
+      for (let i = 0; i < 30; i++) {
+        const j = await fetch(url, { headers: { Authorization: `Bearer ${c.key}` } }).then(r => r.json());
+        if (j.error) throw new Error(j.error.message);
+        // Cobros con tarjeta (charge) y con métodos locales o en otra moneda (payment: BLIK, P24, etc.).
+        txs.push(...(j.data || []).filter(t => t.type === "charge" || t.type === "payment").map(t => (t._kid = c.kid, t)));
+        if (!j.has_more || !j.data?.length) break;
+        url = url.replace(/&starting_after=[^&]*/, "") + `&starting_after=${j.data[j.data.length - 1].id}`;
+      }
+    } catch (e) { erroresCuentas.push(`${c.nombre || c.kid}: ${e.message}`); }
+  }
+  if (erroresCuentas.length === cuentas.length) return { conectado: true, error: erroresCuentas.join(" · ") };
   const fx = await fxPorUsd();
   const usados = new Set();
   let cruzadas = 0;
@@ -354,7 +378,7 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     const t = cand[0]; usados.add(t.id);
     const fee = aUsd(t.fee / 100, t.currency, fx);
     if (fee == null) continue;
-    o.stripe = { bt: t.id, fee, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx), at: new Date().toISOString() };
+    o.stripe = { bt: t.id, kid: t._kid, fee, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx), at: new Date().toISOString() };
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { stripe: o.stripe }, { merge: true });
     escrituras++; cruzadas++;
   }
@@ -385,14 +409,14 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
       post_compra: /^(1|true|yes|si)$/i.test(String(md.isPostPurchase ?? md.is_post_purchase ?? "")),
       email: String(ch.billing_details?.email || ch.receipt_email || "").toLowerCase() || null,
       ev_approved: new Date(t.created * 1000).toISOString(), actualizado: new Date().toISOString(),
-      ...(fee != null ? { stripe: { bt: t.id, fee, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx), at: new Date().toISOString() } } : {}),
+      ...(fee != null ? { stripe: { bt: t.id, kid: t._kid, fee, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx), at: new Date().toISOString() } } : {}),
     };
     usados.add(t.id); yaEst.add(oid); recuperadas.push(orden);
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(oid), orden, { merge: true }); escrituras++;
   }
   if (escrituras) await batch.commit().catch(() => {});
   const sueltos = txs.filter(t => !usados.has(t.id)).slice(0, 30).map(t => ({ creado: new Date(t.created * 1000).toISOString(), tipo: t.type, monto: t.amount / 100, moneda: t.currency, cobro: (t.source?.amount || 0) / 100, monedaCobro: t.source?.currency || null, conMail: !!(t.source?.billing_details?.email || t.source?.receipt_email), md: Object.keys(t.source?.metadata || {}).slice(0, 10) }));
-  return { conectado: true, cruzadas, transacciones: txs.length, sueltos, recuperadas };
+  return { conectado: true, cruzadas, transacciones: txs.length, sueltos, recuperadas, cuentas: cuentas.length, ...(erroresCuentas.length ? { errorCuentas: erroresCuentas } : {}) };
 }
 
 // ── Stripe: reembolsos y disputas hechos fuera de Growith ──
@@ -400,15 +424,21 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
 // sea vieja. Doc impultienda_cfg/stripe_movs {at, ch:{cobro: bt}, m:{bt:{txId:{t, usd, fee, at}}}}.
 const STRIPE_MOV_TIPOS = ["refund", "refund_failure", "payment_refund", "payment_failure_refund", "adjustment"];
 async function stripeMovimientos(db, uid, cfg) {
-  const key = descifrar(cfg.stripeEnc);
-  if (!key) return { m: {} };
+  const cuentas = stripeCuentas(cfg);
+  if (!cuentas.length) return { m: {} };
   const ref = db.collection("users").doc(uid).collection("impultienda_cfg").doc("stripe_movs");
   const prev = (await ref.get()).data() || {};
   const m = prev.m || {}, ch = prev.ch || {}, d = prev.d || {};
   const ahora = Date.now();
-  if (prev.at && ahora - prev.at < 10 * 60000) return { m, d };
-  const desde = Math.floor((prev.at ? prev.at - 2 * 86400000 : ahora - 180 * 86400000) / 1000);
-  const st = (u) => fetch("https://api.stripe.com/v1/" + u, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.json());
+  const atK = prev.atK || {};
+  if (prev.at && ahora - prev.at < 10 * 60000 && cuentas.every(c => atK[c.kid])) return { m, d };
+  const fx = await fxPorUsd();
+  const errs = [];
+  for (const cu of cuentas) {
+  // Cuenta recién vinculada: trae 180 días (reclamos viejos); las demás, desde la última lectura.
+  const ult = atK[cu.kid] || (cu.kid === cuentas[0].kid && !prev.atK ? prev.at : null);
+  const desde = Math.floor((ult ? ult - 2 * 86400000 : ahora - 180 * 86400000) / 1000);
+  const st = (u) => fetch("https://api.stripe.com/v1/" + u, { headers: { Authorization: `Bearer ${cu.key}` } }).then(r => r.json());
   try {
     const listas = await Promise.all(STRIPE_MOV_TIPOS.map(async (tipo) => {
       const out = [];
@@ -422,7 +452,6 @@ async function stripeMovimientos(db, uid, cfg) {
       }
       return out;
     }));
-    const fx = await fxPorUsd();
     for (const t of listas.flat()) {
       const disputa = t.reporting_category === "dispute" || t.reporting_category === "dispute_reversal" || t.source?.object === "dispute";
       if (t.type === "adjustment" && !disputa) continue;
@@ -472,9 +501,11 @@ async function stripeMovimientos(db, uid, cfg) {
       const j = await st(`disputes/${x.id}`).catch(() => null);
       if (j?.status) x.st = j.status;
     }));
-    await ref.set({ at: ahora, m, ch, d });
-    return { m, d };
-  } catch (e) { return { m, d, error: e.message }; }
+    atK[cu.kid] = ahora;
+  } catch (e) { errs.push(`${cu.nombre || cu.kid}: ${e.message}`); }
+  }
+  await ref.set({ at: ahora, atK, m, ch, d }).catch(() => {});
+  return errs.length ? { m, d, error: errs.join(" · ") } : { m, d };
 }
 function resumenMovs(txs) {
   const r = { reembolso: 0, disputa: 0, feeDisputa: 0, feeOtros: 0 };
@@ -1314,7 +1345,7 @@ export default async function handler(req, res) {
       { const vis = new Set(); for (const d of os.docs) { const o = d.data(); if (!o.store_id || !o.store_nombre || vis.has(o.store_id)) continue; vis.add(o.store_id); const man = (cfg.tiendasManual || {})[o.store_id]; if (tiendas[o.store_id] && !man?.at) tiendas[o.store_id].nombre = o.store_nombre; } }
       return res.json({
         url: `https://${host}/api/impultienda?action=webhook&k=${cfg.hookKey}`,
-        tieneFirma: !!cfg.secretEnc, tieneStripe: !!cfg.stripeEnc,
+        tieneFirma: !!cfg.secretEnc, tieneStripe: !!cfg.stripeEnc, stripeExtra: (cfg.stripeExtra || []).map(x => ({ nombre: x.nombre, at: x.at })),
         feePct: cfg.feePct ?? 2.9, feeFijo: cfg.feeFijo ?? 0.3, extraPct: cfg.extraPct || {}, tieneMp: await (async () => { try { return !!(await getValidMLToken(db, uid))?.accessToken; } catch (_) { return false; } })(), gastosFijos: cfg.gastosFijos || [],
         paises: cfg.paises || {}, dominios: cfg.dominios || {}, tiendas, ordenes: os.size, ultimaPrueba: cfg.ultimaPrueba || null,
       });
@@ -1364,13 +1395,15 @@ export default async function handler(req, res) {
     if (action === "reembolsar" && req.method === "POST") {
       const b = JSON.parse((await readBody(req)).toString() || "{}");
       const cfg = (await cfgRef.get()).data() || {};
-      const key = descifrar(cfg.stripeEnc); if (!key) return res.status(400).json({ error: "Conectá Stripe con una clave que permita reembolsos." });
+      if (!stripeCuentas(cfg).length) return res.status(400).json({ error: "Conectá Stripe con una clave que permita reembolsos." });
       const ref = db.collection("users").doc(uid).collection("impultienda_orders").doc(String(b.order_id || ""));
       const o = (await ref.get()).data(); if (!o) return res.status(404).json({ error: "Venta no encontrada" });
       if (o.reembolso && o.reembolso.status !== "failed" && o.reembolso.status !== "canceled") return res.status(409).json({ error: "Esta venta ya tiene un reembolso." });
       if (!o.stripe?.bt) return res.status(400).json({ error: "Esta venta no está cruzada con un cobro de Stripe." });
-      const st = (u, opt) => fetch("https://api.stripe.com/v1/" + u, { ...opt, headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/x-www-form-urlencoded" } }).then(r => r.json());
-      const bt = await st(`balance_transactions/${o.stripe.bt}`); if (bt.error) return res.status(400).json({ error: bt.error.message });
+      const cu = await stripeCuentaDeBt(cfg, o.stripe.bt, o.stripe.kid);
+      if (!cu) return res.status(400).json({ error: "No encontré ese cobro en ninguna de las cuentas de Stripe vinculadas." });
+      const st = (u, opt) => fetch("https://api.stripe.com/v1/" + u, { ...opt, headers: { Authorization: `Bearer ${cu.key}`, "Content-Type": "application/x-www-form-urlencoded" } }).then(r => r.json());
+      const bt = cu.bt;
       const chId = typeof bt.source === "string" ? bt.source : bt.source?.id; if (!chId) return res.status(400).json({ error: "No encontré el cobro en Stripe." });
       const ch = await st(`charges/${chId}`); if (ch.error) return res.status(400).json({ error: ch.error.message });
       const restante = (ch.amount - (ch.amount_refunded || 0));
@@ -1382,7 +1415,7 @@ export default async function handler(req, res) {
       const fx = await fxPorUsd();
       const usdTotal = aUsd(Number(o.total) || 0, o.moneda, fx) ?? 0;
       const usd = monto >= ch.amount ? usdTotal : usdTotal * monto / ch.amount;
-      const reembolso = { id: rf.id, status: rf.status, monto: monto / 100, moneda: String(rf.currency).toUpperCase(), usd, charge: chId, creado: new Date(rf.created * 1000).toISOString(), por: "growith" };
+      const reembolso = { id: rf.id, kid: cu.kid, status: rf.status, monto: monto / 100, moneda: String(rf.currency).toUpperCase(), usd, charge: chId, creado: new Date(rf.created * 1000).toISOString(), por: "growith" };
       await ref.set({ reembolso, actualizado: new Date().toISOString() }, { merge: true });
       const cs = await cfgRef.parent.get(); const bd = db.batch(); let k = 0; for (const x of cs.docs) if (x.id.startsWith("cache_")) { bd.delete(x.ref); k++; } if (k) await bd.commit();
       return res.json({ ok: true, reembolso });
@@ -1390,7 +1423,9 @@ export default async function handler(req, res) {
     // Registros de Stripe: movimientos del saldo por tandas (el navegador las junta y arma el CSV).
     if (action === "stripe_registros") {
       const cfg = (await cfgRef.get()).data() || {};
-      const key = descifrar(cfg.stripeEnc); if (!key) return res.json({ conectado: false, filas: [] });
+      const cs = stripeCuentas(cfg); if (!cs.length) return res.json({ conectado: false, filas: [] });
+      const ki = Math.min(cs.length - 1, Math.max(0, parseInt(req.query.cuenta) || 0));
+      const key = cs[ki].key;
       const ds = Date.parse(`${req.query.desde}T00:00:00-03:00`), hs = Date.parse(`${req.query.hasta}T23:59:59-03:00`);
       if (!isFinite(ds) || !isFinite(hs) || hs < ds) return res.status(400).json({ error: "Período inválido" });
       const desp = String(req.query.despues || "");
@@ -1404,15 +1439,20 @@ export default async function handler(req, res) {
         hayMas = !!j.has_more && !!j.data?.length;
         if (j.data?.length) cursor = j.data[j.data.length - 1].id;
       }
-      return res.json({ conectado: true, filas, siguiente: hayMas ? cursor : null });
+      return res.json({ conectado: true, filas, siguiente: hayMas ? cursor : null, cuenta: ki, cuentas: cs.map(c => c.nombre || c.kid) });
     }
     // Actualiza el estado de un reembolso (pendiente → hecho) consultando a Stripe.
     if (action === "reembolso_estado") {
       const cfg = (await cfgRef.get()).data() || {};
-      const key = descifrar(cfg.stripeEnc); if (!key) return res.status(400).json({ error: "Stripe no conectado" });
+      const cs = stripeCuentas(cfg); if (!cs.length) return res.status(400).json({ error: "Stripe no conectado" });
       const ref = db.collection("users").doc(uid).collection("impultienda_orders").doc(String(req.query.order_id || ""));
       const o = (await ref.get()).data(); if (!o?.reembolso?.id) return res.status(404).json({ error: "Sin reembolso" });
-      const rf = await fetch(`https://api.stripe.com/v1/refunds/${o.reembolso.id}`, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.json());
+      const kid = o.reembolso.kid || o.stripe?.kid;
+      let rf = null;
+      for (const c of [...cs.filter(c => c.kid === kid), ...cs.filter(c => c.kid !== kid)]) {
+        rf = await fetch(`https://api.stripe.com/v1/refunds/${o.reembolso.id}`, { headers: { Authorization: `Bearer ${c.key}` } }).then(r => r.json());
+        if (!rf.error) break;
+      }
       if (rf.error) return res.status(400).json({ error: rf.error.message });
       const reembolso = { ...o.reembolso, status: rf.status };
       await ref.set({ reembolso }, { merge: true });
@@ -1474,6 +1514,23 @@ export default async function handler(req, res) {
         patch.stripeEnc = cifrar(k);
         // Bandera visible en el doc de la tienda (la clave NO: vive cifrada en impultienda_cfg).
         await db.collection("users").doc(uid).set({ stripeCobros: { conectado: true, at: new Date().toISOString(), modo: k.includes("_test_") ? "test" : "live" } }, { merge: true });
+      }
+      // Cuenta de Stripe ADICIONAL (cambio de cuenta de a poco: las dos quedan vinculadas).
+      if (typeof b.stripe_key_extra === "string" && b.stripe_key_extra.trim()) {
+        const k = b.stripe_key_extra.trim();
+        if (!/^(rk|sk)_(live|test)_/.test(k)) return res.status(400).json({ error: "Esa no parece una clave de Stripe (empieza con rk_live_…)." });
+        const r = await fetch("https://api.stripe.com/v1/balance_transactions?limit=1", { headers: { Authorization: `Bearer ${k}` } });
+        if (!r.ok) { const j = await r.json().catch(() => ({})); return res.status(400).json({ error: `Stripe rechazó la clave: ${j.error?.message || r.status}.` }); }
+        const cur = (await cfgRef.get()).data() || {};
+        if (stripeCuentas(cur).some(c => c.key === k)) return res.status(409).json({ error: "Esa cuenta de Stripe ya está vinculada." });
+        const ex = Array.isArray(cur.stripeExtra) ? cur.stripeExtra : [];
+        if (ex.length >= 5) return res.status(400).json({ error: "Máximo 6 cuentas de Stripe." });
+        patch.stripeExtra = [...ex, { enc: cifrar(k), nombre: String(b.stripe_nombre || `Stripe ${ex.length + 2}`).slice(0, 40), at: new Date().toISOString() }];
+      }
+      if (Number.isInteger(b.stripe_extra_quitar)) {
+        const cur = (await cfgRef.get()).data() || {};
+        const ex = Array.isArray(cur.stripeExtra) ? [...cur.stripeExtra] : [];
+        ex.splice(b.stripe_extra_quitar, 1); patch.stripeExtra = ex;
       }
       if (b.stripe_key === null) { patch.stripeEnc = FieldValue.delete(); await db.collection("users").doc(uid).set({ stripeCobros: FieldValue.delete() }, { merge: true }); }
       if (b.feePct != null && isFinite(Number(b.feePct))) patch.feePct = Number(b.feePct);

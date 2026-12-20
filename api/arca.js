@@ -2297,6 +2297,9 @@ async function ejecutarEmision(db, uid, cfg, { cuitEmit, ordenes, product_map, f
         exento = pvCfg?.exento === true;
         conceptoEmit = pvCfg && [2, 3].includes(parseInt(pvCfg.concepto)) ? parseInt(pvCfg.concepto) : (pvCfg ? 1 : conceptoEmit);
       }
+      // PV principal marcado como IVA exento (tiendas de productos digitales):
+      // lo decide Growith al facturar, ARCA no fija el régimen por punto de venta.
+      if (cfg.pv_principal_exento === true && String(pv) === String(cfg.punto_venta) && !(cfg.puntos_venta || []).some(p => String(p.numero) === String(pv))) exento = true;
       let cbteA = isMonotributo ? 0 : (await getUltimoCbte(token, sign, cuitNum, pv, 1, wsfe)) + 1;
       let cbteB = isMonotributo ? 0 : (await getUltimoCbte(token, sign, cuitNum, pv, 6, wsfe)) + 1;
       let cbteC = isMonotributo ? (await getUltimoCbte(token, sign, cuitNum, pv, 11, wsfe)) + 1 : 0;
@@ -4157,6 +4160,7 @@ async function emitirDemo(db, uid, cfg, { cuitEmit, ordenes, product_map, fechaI
     const pvCfg = cfg.puntos_venta.find(p => String(p.numero) === String(pv));
     exento = pvCfg?.exento === true;
   }
+  if (cfg.pv_principal_exento === true && String(pv) === String(cfg.punto_venta) && !(cfg.puntos_venta || []).some(p => String(p.numero) === String(pv))) exento = true;
   const compCol = db.collection("users").doc(uid).collection("arca_comprobantes");
   // Lo ya facturado (no se re-emite, igual que el flujo real) + numeradores del PV.
   const snap = await compCol.where("cuit_emisor", "==", cuitDig)
@@ -4916,6 +4920,7 @@ export default async function handler(req, res) {
       // Puntos de venta múltiples con su régimen de IVA: [{numero, exento, nombre}].
       // Ej: PV físicos (21%) + PV digitales/ebooks (exento). Si no se manda, se
       // mantiene lo existente.
+      if (data.pv_principal_exento !== undefined) updated.pv_principal_exento = data.pv_principal_exento === true || data.pv_principal_exento === "true";
       if (data.puntos_venta !== undefined) {
         try {
           const arr = typeof data.puntos_venta === "string" ? JSON.parse(data.puntos_venta) : data.puntos_venta;
