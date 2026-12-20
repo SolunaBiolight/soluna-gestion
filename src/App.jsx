@@ -19371,14 +19371,18 @@ function AppStripeRegistros({T,user}){
   const cargar=async()=>{
     const id=++reqRef.current; setCargando(true); setError(""); setFilas([]);
     try{
-      let todas=[], cursor="";
-      do{
-        const j=await authFetch(`/api/impultienda?action=stripe_registros&uid=${uid}&desde=${desde}&hasta=${hasta}${cursor?`&despues=${cursor}`:""}`).then(r=>r.json());
-        if(id!==reqRef.current) return;
-        if(j.error) throw new Error(j.error);
-        setConectado(j.conectado!==false);
-        todas=[...todas,...(j.filas||[])]; setFilas(todas); cursor=j.siguiente||"";
-      }while(cursor);
+      let todas=[], nCuentas=1;
+      // Todas las cuentas de Stripe vinculadas, una tras otra.
+      for(let k=0;k<nCuentas;k++){ let cursor="";
+        do{
+          const j=await authFetch(`/api/impultienda?action=stripe_registros&uid=${uid}&desde=${desde}&hasta=${hasta}&cuenta=${k}${cursor?`&despues=${cursor}`:""}`).then(r=>r.json());
+          if(id!==reqRef.current) return;
+          if(j.error) throw new Error(j.error);
+          setConectado(j.conectado!==false);
+          nCuentas=Array.isArray(j.cuentas)?j.cuentas.length:1;
+          todas=[...todas,...(j.filas||[])].sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha))); setFilas(todas); cursor=j.siguiente||"";
+        }while(cursor);
+      }
     }catch(e){ if(id===reqRef.current) setError(e.message||"No se pudo leer Stripe"); }
     finally{ if(id===reqRef.current) setCargando(false); }
   };
@@ -19388,6 +19392,23 @@ function AppStripeRegistros({T,user}){
     const esc=v=>{ let x=String(v??""); if(typeof v==="string"&&/^[=+\-@]/.test(x)) x="'"+x; return `"${x.replace(/"/g,'""')}"`; };
     const csv="﻿"+[cols.map(c=>esc(c[1])).join(","),...filas.map(f=>cols.map(c=>esc(f[c[0]])).join(","))].join("\r\n");
     const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"})); a.download=`stripe_${desde}_${hasta}.csv`; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  };
+  const [q,setQ]=useState(""); const [soloCobros,setSoloCobros]=useState(false);
+  const nq=q.trim().toLowerCase();
+  const vis=(filas||[]).filter(f=>(!soloCobros||f.tipo==="charge"||f.tipo==="payment")&&(!nq||[f.nombre,f.email,f.descripcion,f.producto,f.cobro,f.id].some(x=>String(x||"").toLowerCase().includes(nq))));
+  // Ticket / recibo de pago NO fiscal para clientes del exterior (no reemplaza una factura argentina).
+  const ticket=(f)=>{
+    let vend=""; try{ vend=localStorage.getItem("growith_ticket_vendedor")||""; }catch(_){}
+    if(!vend){ vend=prompt("Nombre del vendedor que va en el recibo (tu marca o razón social):","")||""; if(!vend) return; try{ localStorage.setItem("growith_ticket_vendedor",vend); }catch(_){} }
+    const e=x=>String(x??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+    const fecha=new Date(f.fecha).toISOString().slice(0,10);
+    const html=`<!doctype html><html><head><meta charset="utf-8"><title>Receipt ${e(f.cobro||f.id)}</title><style>body{font-family:Helvetica,Arial,sans-serif;max-width:560px;margin:40px auto;color:#111;font-size:14px}h1{font-size:22px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin:18px 0}td{padding:8px 0;border-bottom:1px solid #eee}td:last-child{text-align:right}.tot td{font-weight:700;font-size:16px;border-bottom:none}.s{color:#666;font-size:12px}</style></head><body>
+<h1>Payment receipt</h1><div class="s">Receipt No. ${e((f.cobro||f.id).slice(-12).toUpperCase())} · ${fecha}</div>
+<p><b>Seller:</b> ${e(vend)}<br><b>Customer:</b> ${e(f.nombre||"")}${f.email?` &lt;${e(f.email)}&gt;`:""}${f.pais?` · ${e(f.pais)}`:""}</p>
+<table><tr><td>${e(f.producto||f.descripcion||"Digital product")}</td><td>${Number(f.monto).toFixed(2)} ${e(f.moneda)}</td></tr><tr class="tot"><td>Total paid</td><td>${Number(f.monto).toFixed(2)} ${e(f.moneda)}</td></tr></table>
+<p class="s">Paid by card via Stripe · Payment ID ${e(f.cobro||f.id)}<br>This document is a proof of payment for a digital product. It is not a tax invoice.</p>
+<script>window.print()</script></body></html>`;
+    const w=window.open("","_blank"); if(!w){ appAlert("Permití las ventanas emergentes para bajar el recibo."); return; } w.document.write(html); w.document.close();
   };
   const th={padding:"8px 10px",fontSize:11,fontWeight:600,color:T.textMd,textAlign:"left",borderBottom:`1px solid ${T.border}`,whiteSpace:"nowrap"};
   const td={padding:"8px 10px",fontSize:12,color:T.text,borderBottom:`1px solid ${T.borderL||T.border}`,whiteSpace:"nowrap"};
@@ -19400,7 +19421,8 @@ function AppStripeRegistros({T,user}){
       <div style={{display:"flex",gap:DS.sp.md,alignItems:"flex-end",flexWrap:"wrap"}}>
         <div><div style={{fontSize:DS.font.sm,color:T.textMd,marginBottom:4}}>Desde</div><GhDatePicker T={T} value={desde} onChange={v=>v&&setDesde(v)} allowFuture={false}/></div>
         <div><div style={{fontSize:DS.font.sm,color:T.textMd,marginBottom:4}}>Hasta</div><GhDatePicker T={T} value={hasta} onChange={v=>v&&setHasta(v)} allowFuture={false}/></div>
-        <div style={{flex:1}}/>
+        <div style={{flex:1,minWidth:200}}><div style={{fontSize:DS.font.sm,color:T.textMd,marginBottom:4}}>Buscar cliente</div><input value={q} onChange={e=>setQ(e.target.value)} placeholder="Nombre, mail o ID del pago" style={{...InputStyle(T),width:"100%"}}/></div>
+        <label style={{display:"flex",alignItems:"center",gap:6,fontSize:DS.font.sm,color:T.text,paddingBottom:10,cursor:"pointer"}}><input type="checkbox" checked={soloCobros} onChange={e=>setSoloCobros(e.target.checked)}/>Solo ventas</label>
         <Btn T={T} variant="primary" disabled={cargando||!filas?.length} onClick={descargar}>{cargando?"Leyendo Stripe…":`Descargar CSV (${filas?.length||0})`}</Btn>
       </div>
     </Card>
@@ -19408,9 +19430,9 @@ function AppStripeRegistros({T,user}){
     : error ? <Card T={T}><div style={{fontSize:DS.font.base,color:T.red}}>{error}</div></Card>
     : filas&&!filas.length&&!cargando ? <Card T={T}><DSEmpty T={T} title="Sin movimientos" subtitle="No hay movimientos de Stripe en este período."/></Card>
     : <Card T={T} padding="sm"><div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse"}}>
-        <thead><tr>{["Fecha","Tipo","Descripción","Monto","Comisión","Neto","Moneda","Email"].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
-        <tbody>{(filas||[]).slice(0,200).map(f=><tr key={f.id}><td style={td}>{new Date(f.fecha).toLocaleString("es-AR",{timeZone:"America/Argentina/Buenos_Aires",dateStyle:"short",timeStyle:"short"})}</td><td style={td}>{f.categoria||f.tipo}</td><td style={{...td,maxWidth:260,overflow:"hidden",textOverflow:"ellipsis"}} title={f.descripcion}>{f.descripcion||"-"}</td><td style={{...td,color:f.monto<0?T.red:T.text}}>{f.monto.toFixed(2)}</td><td style={td}>{f.comision.toFixed(2)}</td><td style={td}>{f.neto.toFixed(2)}</td><td style={td}>{f.moneda}</td><td style={td}>{f.email||"-"}</td></tr>)}</tbody>
-      </table></div>{filas?.length>200&&<div style={{fontSize:DS.font.sm,color:T.textSm,padding:10}}>Se ven los últimos 200. El CSV trae los {filas.length}.</div>}</Card>}
+        <thead><tr>{["Fecha","Tipo","Descripción","Monto","Comisión","Neto","Moneda","Email","Cliente","Recibo"].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
+        <tbody>{vis.slice(0,200).map(f=><tr key={f.id}><td style={td}>{new Date(f.fecha).toLocaleString("es-AR",{timeZone:"America/Argentina/Buenos_Aires",dateStyle:"short",timeStyle:"short"})}</td><td style={td}>{f.categoria||f.tipo}</td><td style={{...td,maxWidth:260,overflow:"hidden",textOverflow:"ellipsis"}} title={f.descripcion}>{f.descripcion||"-"}</td><td style={{...td,color:f.monto<0?T.red:T.text}}>{f.monto.toFixed(2)}</td><td style={td}>{f.comision.toFixed(2)}</td><td style={td}>{f.neto.toFixed(2)}</td><td style={td}>{f.moneda}</td><td style={td}>{f.email||"-"}</td><td style={td}>{f.nombre||"-"}{f.pais?` · ${f.pais}`:""}</td><td style={td}>{(f.tipo==="charge"||f.tipo==="payment")?<span style={{display:"inline-flex",gap:6}}><Btn T={T} size="sm" variant="secondary" onClick={()=>ticket(f)}>Ticket</Btn>{f.recibo&&<Btn T={T} size="sm" variant="ghost" onClick={()=>window.open(f.recibo,"_blank","noopener")}>Stripe</Btn>}</span>:"-"}</td></tr>)}</tbody>
+      </table></div>{vis.length>200&&<div style={{fontSize:DS.font.sm,color:T.textSm,padding:10}}>Se ven los primeros 200 de {vis.length}. Buscá por nombre o mail para encontrar una venta. El CSV trae los {filas.length}.</div>}</Card>}
   </div>);
 }
 
