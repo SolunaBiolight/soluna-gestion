@@ -18337,7 +18337,7 @@ function ConfigScreen({T, user, onBack, onNavigate, darkMode, onToggleDark, orgs
               connected:!!mlStore, disabled:!!impStore && !mlStore, brand:"#FFE600", iconBg:"#fff",
               icon:<BrandIcon name="mercadolibre" size={34}/>,
               onConnect:()=>setShowMLModal(true), onDisconnect:()=>disconnectStore("mercadolibre"),
-              extras:[!mlStore&&traerConex("mercadolibre")],
+              extras:[!mlStore&&!impStore&&traerConex("mercadolibre")],
             },
             {
               key:"mp", group:"Pasarelas", label:"Mercado Pago", sub: mpStore ? mpStores.map(m=>m.nickname||m.email||m.userId).join(" · ")+(mpStores.length>1?" · se leen todas":"") : (shStore ? "La cuenta con la que cobrás en Shopify: lee la comisión real de cada pago" : "Solo hace falta si cobrás por MP fuera de Tienda Nube (Shopify o Impultienda). En Tienda Nube las comisiones se leen solas"),

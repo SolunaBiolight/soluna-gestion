@@ -1546,6 +1546,7 @@ export default async function handler(req, res) {
       const src = (desde.data().stores || []).find(x => x.type === tipo && String(x.userId) === id);
       if (!src) return res.status(404).json({ error: "Esa conexión ya no está en la otra tienda." });
       const stores = dst.stores || [];
+      if (tipo === "mercadolibre" && stores.some(x => x.type === "impultienda")) return res.status(409).json({ error: "Esta tienda es de productos digitales (Impultienda): Mercado Libre va en una tienda aparte." });
       if (stores.some(x => x.type === tipo && String(x.userId) === id)) return res.status(409).json({ error: "Esa cuenta ya está conectada en esta tienda." });
       const copia = { ...src, vinculoDe: desde.id, traidoAt: new Date().toISOString() };
       const extra = tipo === "mercadopago" ? { margenesMlMp: id } : {};
