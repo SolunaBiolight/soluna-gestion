@@ -4861,6 +4861,7 @@ export default async function handler(req, res) {
       for (const k of ["last_test", "mono_categoria_at"]) delete copia[k];
       if (b.punto_venta && /^\d{1,5}$/.test(String(b.punto_venta))) copia.punto_venta = parseInt(b.punto_venta);
       copia.traido_de = { tienda_uid: desde.id, at: new Date().toISOString() };
+      if (copia.pv_principal_exento === undefined && ((await db.collection("users").doc(uid).get()).data()?.stores || []).some(x => x.type === "impultienda")) copia.pv_principal_exento = true;
       await saveCuitConfig(db, uid, cuitN, copia);
       return res.json({ ok: true, cuit: cuitN, punto_venta: copia.punto_venta || null });
     }
@@ -4921,6 +4922,12 @@ export default async function handler(req, res) {
       // Ej: PV físicos (21%) + PV digitales/ebooks (exento). Si no se manda, se
       // mantiene lo existente.
       if (data.pv_principal_exento !== undefined) updated.pv_principal_exento = data.pv_principal_exento === true || data.pv_principal_exento === "true";
+      // CUIT NUEVO en una tienda de productos digitales (Impultienda): arranca IVA exento tildado.
+      // Tiendas de productos físicos y CUITs ya vinculados no se tocan.
+      else if (!Object.keys(existing).length && updated.pv_principal_exento === undefined) {
+        const st = (await db.collection("users").doc(uid).get()).data()?.stores || [];
+        if (st.some(x => x.type === "impultienda")) updated.pv_principal_exento = true;
+      }
       if (data.puntos_venta !== undefined) {
         try {
           const arr = typeof data.puntos_venta === "string" ? JSON.parse(data.puntos_venta) : data.puntos_venta;
