@@ -30665,6 +30665,8 @@ const origenDe = (r) => {
   if (oid.startsWith("ML-")) return "ml";
   if (oid.startsWith("SH-")) return "shopify";
   if (oid.startsWith("MANUAL-")) return "manual";
+  if (oid.startsWith("IT-")) return "impultienda";
+  if (oid.startsWith("MP-")) return "mp";
   return "tn";
 };
 
@@ -34125,6 +34127,8 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                     {id:"tn",         label:PLATFORM.tiendanube.label,   color:PLATFORM.tiendanube.color},
                     {id:"shopify",    label:PLATFORM.shopify.label,      color:PLATFORM.shopify.color},
                     {id:"ml",         label:PLATFORM.mercadolibre.label, color:PLATFORM.mercadolibre.color},
+                    {id:"impultienda",label:"Impultienda",               color:"#7c3aed"},
+                    {id:"mp",         label:"Mercado Pago",              color:"#00B1EA"},
                     {id:"manual",     label:"Manual",                    color:T.purple},
                     {id:"recuperado", label:"Recuperado",                color:T.textMd},
                   ];
@@ -34202,6 +34206,8 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                     const o = ORIGENES.find(x=>x.id===origenDe(r));
                     if (!o) return <span style={{color:T.textSm}}>—</span>;
                     if (o.id==="tn"||o.id==="ml") return <span title={o.label} style={{display:"inline-flex",flexShrink:0}}><BrandIcon name={o.id} size={15}/></span>;
+                    if (o.id==="impultienda") return <span title="Impultienda · Mercado Pago" style={{display:"inline-flex",gap:3,flexShrink:0}}><BrandIcon name="impultienda" size={15}/><BrandIcon name="mercadopago" size={15}/></span>;
+                    if (o.id==="mp") return <span title={o.label} style={{display:"inline-flex",flexShrink:0}}><BrandIcon name="mercadopago" size={15}/></span>;
                     return <Tag color={o.color}>{o.label}</Tag>;
                   };
                   const selS = {...iS,padding:"7px 28px 7px 10px",fontSize:12,minWidth:0,boxSizing:"border-box",cursor:"pointer"};
@@ -34510,7 +34516,7 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                           <div style={{border:`1px solid ${T.borderL}`,borderRadius:DS.r.lg,overflow:"hidden",marginBottom:12}}>
                             {cRows.slice(0,RENDER_CAP).map((r,i)=>(
                               <div key={r.order_id+"_"+i} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 12px",borderBottom:i<Math.min(cRows.length,RENDER_CAP)-1?`1px solid ${T.borderL}`:"none",minWidth:0}}>
-                                <span title={r._platform} style={{display:"inline-flex",flexShrink:0}}><BrandIcon name={r._platform==="mercadolibre"?"ml":r._platform==="shopify"?"shopify":"tn"} size={15}/></span>
+                                <span title={r._platform} style={{display:"inline-flex",flexShrink:0}}><BrandIcon name={r._platform==="mercadolibre"?"ml":r._platform==="shopify"?"shopify":r._platform==="impultienda"?"impultienda":"tn"} size={15}/></span>
                                 <div style={{padding:"2px 7px",borderRadius:5,fontSize:10,fontWeight:700,border:`1px solid ${T.accent}44`,color:T.accent,background:T.accent+"11",flexShrink:0}}>F{r.letra}</div>
                                 <span style={{fontSize:9,padding:"2px 7px",borderRadius:4,background:motivoColor(r._motivo)+"1a",color:motivoColor(r._motivo),fontWeight:700,border:`1px solid ${motivoColor(r._motivo)}44`,whiteSpace:"nowrap",flexShrink:0}}>{r._motivo_lbl}</span>
                                 <div style={{flex:1,minWidth:0,overflow:"hidden"}}>
@@ -34537,7 +34543,7 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                           <div style={{border:`1px solid ${T.borderL}`,borderRadius:DS.r.lg,overflow:"hidden"}}>
                             {cancData.parciales.slice(0,100).map((r,i)=>(
                               <div key={r.order_id+"_p"+i} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 12px",borderBottom:i<Math.min(cancData.parciales.length,100)-1?`1px solid ${T.borderL}`:"none",flexWrap:"wrap"}}>
-                                <BrandIcon name={r._platform==="mercadolibre"?"ml":r._platform==="shopify"?"shopify":"tn"} size={15}/>
+                                <BrandIcon name={r._platform==="mercadolibre"?"ml":r._platform==="shopify"?"shopify":r._platform==="impultienda"?"impultienda":"tn"} size={15}/>
                                 <div style={{flex:1,minWidth:180}}>
                                   <div style={{fontSize:12,fontWeight:500,color:T.text}}>{r.order_id}{r.cliente?` · ${r.cliente}`:""}</div>
                                   <div style={{fontSize:11,color:T.textSm}}>Factura {r.letra} N° {String(r.comprobante).padStart(8,"0")} por {money(r.total)}{r.devuelto!=null?` · devolvieron ${money(r.devuelto)}`:" · la tienda no informa cuánto se devolvió"}{r.nc_parciales_total>0?` · ya acreditado ${money(r.nc_parciales_total)}`:""}</div>
@@ -34743,7 +34749,7 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                     const ex=apSim.excluidas||{};
                     const exTxt=[ex.canal?`${ex.canal} de otro canal`:"",ex.sinPago?`${ex.sinPago} sin pago acreditado`:"",ex.tope?`${ex.tope} arriba del tope`:"",ex.sinTotal?`${ex.sinTotal} sin total`:""].filter(Boolean).join(" · ");
                     const fila=(x,extra)=>(<div key={x.id} style={{display:"flex",gap:10,alignItems:"center",padding:"7px 12px",borderTop:`1px solid ${T.borderL||T.border}`,fontSize:12}}>
-                      {x.plataforma&&<BrandIcon name={x.plataforma==="mercadolibre"?"ml":x.plataforma==="shopify"?"shopify":"tn"} size={14}/>}
+                      {x.plataforma&&<BrandIcon name={x.plataforma==="mercadolibre"?"ml":x.plataforma==="shopify"?"shopify":x.plataforma==="impultienda"?"impultienda":"tn"} size={14}/>}
                       <strong style={{color:T.text,minWidth:100}}>{x.id}</strong>
                       <span style={{flex:1,minWidth:0,color:T.textMd,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{x.nombre||x.cliente||""}</span>
                       {extra&&<span style={{color:T.textSm,whiteSpace:"nowrap"}}>{extra}</span>}
