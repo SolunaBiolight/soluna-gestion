@@ -11,7 +11,7 @@ import { XMLParser } from "fast-xml-parser";
 import { createHmac, randomBytes as rndBytes } from "crypto";
 import { libroIva } from "./_libro_iva.js";
 import { getValidMLToken } from "./integrations.js";
-import { guardUid, guardCron, requireAdmin } from "./_auth.js";
+import { guardUid, guardCron, requireAdmin, requireUid } from "./_auth.js";
 import { ensureShopifyToken } from "./integrations/_shared.js";
 import { esDemo, leerDemo, MEDIOS_DEMO } from "./_demo.js";
 import { caeDemo, caeVtoDemo } from "./_demo_ops.js";
@@ -4828,6 +4828,38 @@ export default async function handler(req, res) {
     }
 
     // ── CUITS: listar ──────────────────────────────────
+
+    // ── Traer un CUIT ya vinculado en OTRA tienda del mismo perfil (multi-tienda) ──
+    // Solo el dueño del perfil (no equipo ni admin): copia certificado, clave y punto de
+    // venta tal cual. El piloto automático y los comprobantes NO se copian.
+    if ((action === "cuits_otras_tiendas" && req.method === "GET") || (action === "cuit_traer" && req.method === "POST")) {
+      const yo = await requireUid(req, uid);
+      const perfil = yo.user?.uid;
+      const esDueno = (d, id) => id === perfil ? !(d.ownerUid && d.ownerUid !== perfil) : d.ownerUid === perfil;
+      const [selfS, propias] = await Promise.all([db.collection("users").doc(perfil).get(), db.collection("users").where("ownerUid", "==", perfil).get()]);
+      const tiendas = [...(selfS.exists ? [selfS] : []), ...propias.docs.filter(d => d.id !== perfil)]
+        .filter(d => d.id !== uid && esDueno(d.data() || {}, d.id) && d.data()?.deleted !== true && d.data()?.tiendaEliminada !== true);
+      if (action === "cuits_otras_tiendas") {
+        const out = [];
+        for (const t of tiendas) {
+          for (const c of await listCuits(db, t.id)) out.push({ tienda_uid: t.id, tienda: t.data().nombreTienda || t.data().nombre || t.data().email || "Tienda", cuit: c.cuit, razon_social: c.razon_social || c.razonSocial || null, punto_venta: c.punto_venta || null, alias: c.alias || null });
+        }
+        return res.json({ cuits: out });
+      }
+      const b = req.body || {};
+      const desde = tiendas.find(t => t.id === String(b.tienda_uid || ""));
+      if (!desde) return res.status(403).json({ error: "Esa tienda no es tuya (solo el dueño del perfil puede traer un CUIT de otra tienda)." });
+      const cuitN = String(b.cuit || "").replace(/\D/g, "");
+      const src = await loadCuitConfig(db, desde.id, cuitN);
+      if (!src) return res.status(404).json({ error: "Ese CUIT ya no está en la otra tienda." });
+      if (await loadCuitConfig(db, uid, cuitN)) return res.status(409).json({ error: "Este CUIT ya está vinculado en esta tienda." });
+      const copia = { ...src };
+      for (const k of ["last_test", "mono_categoria_at"]) delete copia[k];
+      if (b.punto_venta && /^\d{1,5}$/.test(String(b.punto_venta))) copia.punto_venta = parseInt(b.punto_venta);
+      copia.traido_de = { tienda_uid: desde.id, at: new Date().toISOString() };
+      await saveCuitConfig(db, uid, cuitN, copia);
+      return res.json({ ok: true, cuit: cuitN, punto_venta: copia.punto_venta || null });
+    }
 
     if (action === "list_cuits" && req.method === "GET") {
       const cuits = await listCuits(db, uid);

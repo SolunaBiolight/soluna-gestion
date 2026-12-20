@@ -31207,6 +31207,14 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
 
   // Wizard CUIT - individual states to avoid re-render focus loss
   const [showWizard, setShowWizard] = useState(false);
+  const [traerCuit, setTraerCuit] = useState(null); // null | {cargando, lista, error, pv:{}, busy}
+  async function traerCuitDe(x){
+    const pv=(traerCuit?.pv||{})[x.tienda_uid+x.cuit];
+    setTraerCuit(t=>({...t,busy:x.tienda_uid+x.cuit}));
+    try{ const d=await api("cuit_traer","POST",{tienda_uid:x.tienda_uid,cuit:x.cuit,...(pv?{punto_venta:pv}:{})}); if(d.error){ toast(d.error,"error"); setTraerCuit(t=>({...t,busy:null})); return; }
+      toast(`CUIT traído con el punto de venta ${d.punto_venta||"?"}`,"success"); const up=await api("list_cuits"); if(up.cuits){ setCuits(up.cuits); setCuitSel(up.cuits.find(c=>String(c.cuit).replace(/\D/g,"")===d.cuit)?.cuit||up.cuits[0]?.cuit); } setTraerCuit(null);
+    }catch(e){ toast(e.message,"error"); setTraerCuit(t=>({...t,busy:null})); }
+  }
   const [wizStep, setWizStep] = useState(0);
   const [wizCuit, setWizCuit] = useState("");
   const [wizTipoPersona, setWizTipoPersona] = useState("FISICA");
@@ -32954,6 +32962,27 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
                   onMouseLeave={e=>e.currentTarget.style.background="transparent"}>
                   + Conectar nuevo CUIT
                 </button>
+                <button onClick={async()=>{setShowCuitMenu(false); setTraerCuit({cargando:true,lista:[]}); try{ const d=await api("cuits_otras_tiendas"); setTraerCuit({lista:(d.cuits||[]).filter(x=>!cuits.some(c=>String(c.cuit).replace(/\D/g,"")===String(x.cuit).replace(/\D/g,""))),error:d.error||null}); }catch(e){ setTraerCuit({lista:[],error:e.message}); } }} style={{display:"flex",alignItems:"center",gap:8,width:"100%",padding:"10px 12px",borderRadius:8,border:"none",background:"transparent",cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif",color:T.text,fontSize:13,fontWeight:600}}
+                  onMouseEnter={e=>e.currentTarget.style.background=T.surface}
+                  onMouseLeave={e=>e.currentTarget.style.background="transparent"}>
+                  Traer de otra tienda
+                </button>
+              </div>
+            </div>, document.body)}
+          {traerCuit&&ReactDOM.createPortal(
+            <div onClick={()=>!traerCuit.busy&&setTraerCuit(null)} style={{position:"fixed",inset:0,background:"rgba(0,0,0,.5)",zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+              <div onClick={e=>e.stopPropagation()} style={{background:T.card,border:"1px solid "+T.border,borderRadius:16,padding:20,width:"100%",maxWidth:520,maxHeight:"80vh",overflow:"auto",fontFamily:"'Inter',system-ui,sans-serif"}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><div style={{fontSize:15,fontWeight:700,color:T.text}}>Traer un CUIT de otra tienda</div><ModalCloseBtn T={T} onClick={()=>setTraerCuit(null)} disabled={!!traerCuit.busy}/></div>
+                <div style={{fontSize:12,color:T.textMd,marginTop:6,lineHeight:1.5}}>Copia el certificado, la clave y el punto de venta de un CUIT que ya vinculaste en otra tienda de tu perfil. No hace falta volver a hacer nada en ARCA. Te conviene un punto de venta distinto por tienda (si dos tiendas facturan por el mismo, comparten la numeración y el orden de fechas).</div>
+                {traerCuit.cargando?<div style={{marginTop:14,fontSize:12,color:T.textSm}}>Buscando…</div>
+                 :traerCuit.error?<div style={{marginTop:14,fontSize:12,color:T.red}}>{traerCuit.error}</div>
+                 :!traerCuit.lista.length?<div style={{marginTop:14,fontSize:12,color:T.textSm}}>No hay CUITs en tus otras tiendas que falten acá.</div>
+                 :traerCuit.lista.map(x=>{ const k=x.tienda_uid+x.cuit; return (
+                  <div key={k} style={{display:"flex",alignItems:"center",gap:10,padding:"12px 0",borderBottom:"1px solid "+T.border,flexWrap:"wrap"}}>
+                    <div style={{flex:1,minWidth:180}}><div style={{fontSize:13,fontWeight:600,color:T.text}}>{x.razon_social||x.cuit}</div><div style={{fontSize:11,color:T.textSm}}>CUIT {x.cuit} · en {x.tienda} · punto de venta {x.punto_venta||"?"}</div></div>
+                    <label style={{fontSize:11,color:T.textMd,display:"flex",alignItems:"center",gap:6}}>Punto de venta<input type="number" min={1} placeholder={String(x.punto_venta||"")} value={(traerCuit.pv||{})[k]||""} onChange={e=>setTraerCuit(t=>({...t,pv:{...(t.pv||{}),[k]:e.target.value}}))} style={{width:64,padding:"6px 8px",borderRadius:10,border:"1px solid "+T.border,background:T.surface,color:T.text,fontSize:12}}/></label>
+                    <Btn T={T} size="sm" disabled={!!traerCuit.busy} onClick={()=>traerCuitDe(x)}>{traerCuit.busy===k?"Trayendo…":"Traer"}</Btn>
+                  </div>); })}
               </div>
             </div>, document.body)}
         </div>
@@ -32999,6 +33028,9 @@ function AppArca({T, user, onHome, tab: sidebarTab, setTab: setSidebarTab}) {
             </div>
             <button onClick={()=>setShowWizard(true)} style={{background:T.accentSolid,border:"none",color:"#fff",borderRadius:10,padding:"12px 28px",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif",display:"flex",alignItems:"center",gap:8}}>
               + Conectar mi primer CUIT
+            </button>
+            <button onClick={async()=>{ setTraerCuit({cargando:true,lista:[]}); try{ const d=await api("cuits_otras_tiendas"); setTraerCuit({lista:d.cuits||[],error:d.error||null}); }catch(e){ setTraerCuit({lista:[],error:e.message}); } }} style={{marginTop:10,background:"transparent",border:"1px solid "+T.border,color:T.text,borderRadius:999,padding:"10px 22px",fontSize:13,fontWeight:600,cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif"}}>
+              Traer un CUIT de otra de mis tiendas
             </button>
 
             {/* Guía inline en onboarding */}
