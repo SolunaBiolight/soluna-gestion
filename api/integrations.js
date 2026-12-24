@@ -692,8 +692,10 @@ async function mercadolibreOauthStart(req, res, db) {
     return res.status(500).json({ error: "No se pudo guardar el estado OAuth: " + e.message });
   }
 
-  const ML_SCOPES = "write:billing_data";
-  const url = `https://auth.mercadolibre.com.ar/authorization?response_type=code&client_id=${encodeURIComponent(ML_CLIENT_ID)}&redirect_uri=${encodeURIComponent(ML_REDIRECT_URI)}&state=${encodeURIComponent(state)}&scope=${encodeURIComponent(ML_SCOPES)}`;
+  // Sin parámetro scope: Mercado Libre otorga los permisos configurados en la app (devcenter).
+  // Pedir "write:billing_data" en la URL hace que ML corte con "La aplicación no puede conectarse
+  // a tu cuenta · solicita acceso a información que, por seguridad, no podemos compartir" (dic/2026).
+  const url = `https://auth.mercadolibre.com.ar/authorization?response_type=code&client_id=${encodeURIComponent(ML_CLIENT_ID)}&redirect_uri=${encodeURIComponent(ML_REDIRECT_URI)}&state=${encodeURIComponent(state)}`;
   return res.json({ url });
 }
 
