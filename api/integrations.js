@@ -867,33 +867,57 @@ export async function getValidMLToken(db, uid, targetUserId = null) {
   }
 
   if (!ml.clientId || !ml.clientSecret) throw new Error("Faltan credenciales ML en el store del usuario");
-  const params = new URLSearchParams({
-    grant_type: "refresh_token",
-    client_id: ml.clientId,
-    client_secret: ml.clientSecret,
-    refresh_token: ml.refreshToken,
-  });
-  const r = await fetch("https://api.mercadolibre.com/oauth/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
-    body: params.toString(),
-  });
-  if (!r.ok) {
-    const txt = await r.text();
-    throw new Error(`ML refresh failed (${r.status}): ${txt.slice(0, 200)}`);
-  }
-  const t = await r.json();
-  const newStore = {
-    ...ml,
-    accessToken: t.access_token,
-    refreshToken: t.refresh_token || ml.refreshToken,
-    expiresAt: Date.now() + (Number(t.expires_in || 21600) - 60) * 1000,
-    // Preservar userId original si ML no devuelve uno nuevo en el refresh
-    userId: t.user_id || ml.userId,
+  return refrescarML(db, uid, ml);
+}
+
+// Renovación del token de Mercado Libre / Mercado Pago SIN carreras.
+// El refresh_token de ML es de UN SOLO USO: si dos procesos (crons, Dashboard, Facturador, piloto)
+// renovaban a la vez, el segundo mandaba un refresh ya gastado → invalid_grant y la cuenta quedaba
+// "desconectada" aunque el primero sí había renovado. Ahora: un candado por cuenta (transacción),
+// el que llega segundo espera y usa el token nuevo, y ante un error se relee el doc por si otro
+// proceso ya renovó. La escritura re-lee stores dentro de la transacción (no pisa otras tiendas).
+async function refrescarML(db, uid, ml) {
+  const userRef = db.collection("users").doc(uid);
+  const lockRef = db.collection("ml_refresh_lock").doc(`${uid}_${ml.type}_${ml.userId}`);
+  const mismo = (s) => s.type === ml.type && String(s.userId) === String(ml.userId);
+  const vigente = async () => {
+    const st = ((await userRef.get()).data()?.stores || []).find(mismo);
+    return st && st.expiresAt && Date.now() < st.expiresAt ? { accessToken: st.accessToken, userId: st.userId } : null;
   };
-  const newStores = stores.map(s => (s.type === ml.type && String(s.userId) === String(ml.userId)) ? newStore : s);
-  await userRef.update({ stores: newStores });
-  return { accessToken: newStore.accessToken, userId: newStore.userId || ml.userId };
+  for (let intento = 0; intento < 8; intento++) {
+    const tomado = await db.runTransaction(async (tx) => {
+      const l = await tx.get(lockRef);
+      if (l.exists && Date.now() - (l.data().at || 0) < 25000) return false;
+      tx.set(lockRef, { at: Date.now() });
+      return true;
+    }).catch(() => false);
+    if (!tomado) { await new Promise(r => setTimeout(r, 1500)); const v = await vigente(); if (v) return v; continue; }
+    try {
+      // Con el candado tomado, otro proceso pudo haber renovado justo antes.
+      const ya = await vigente(); if (ya) return ya;
+      const cur = ((await userRef.get()).data()?.stores || []).find(mismo) || ml;
+      const params = new URLSearchParams({ grant_type: "refresh_token", client_id: cur.clientId, client_secret: cur.clientSecret, refresh_token: cur.refreshToken });
+      const r = await fetch("https://api.mercadolibre.com/oauth/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" }, body: params.toString() });
+      if (!r.ok) {
+        const txt = await r.text();
+        const v = await vigente(); if (v) return v;
+        await userRef.set({ mlRefreshError: { cuenta: String(ml.userId), tipo: ml.type, status: r.status, msg: txt.slice(0, 200), at: new Date().toISOString() } }, { merge: true }).catch(() => {});
+        throw new Error(`ML refresh failed (${r.status}): ${txt.slice(0, 200)}`);
+      }
+      const t = await r.json();
+      const out = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(userRef);
+        const stores = snap.data()?.stores || [];
+        let ns = null;
+        const newStores = stores.map(s => mismo(s) ? (ns = { ...s, accessToken: t.access_token, refreshToken: t.refresh_token || s.refreshToken, expiresAt: Date.now() + (Number(t.expires_in || 21600) - 60) * 1000, userId: t.user_id || s.userId, refreshedAt: new Date().toISOString() }) : s);
+        tx.update(userRef, { stores: newStores, mlRefreshError: FieldValue.delete() });
+        return ns;
+      });
+      return { accessToken: out?.accessToken || t.access_token, userId: out?.userId || ml.userId };
+    } finally { await lockRef.delete().catch(() => {}); }
+  }
+  const v = await vigente(); if (v) return v;
+  throw new Error("No se pudo renovar el token de Mercado Libre (otro proceso lo está renovando). Probá de nuevo en un minuto.");
 }
 
 // ─── Handler principal ──────────────────────────────────────────
