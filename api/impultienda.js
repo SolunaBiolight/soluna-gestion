@@ -361,7 +361,10 @@ async function whopComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { whop: o.whop }, { merge: true }); esc++;
   }
   if (esc) await batch.commit().catch(() => {});
-  return { conectado: true, cruzadas, pagos: pays.length, muestra: typeof crudo !== "undefined" ? crudo : null };
+  let detalle = null;
+  if (pays[0]) { try { const d = await fetch(`https://api.whop.com/api/v1/payments/${pays[0].id}`, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.json());
+    detalle = Object.fromEntries(Object.entries(d).filter(([k]) => /fee|amount|total|net|charge|tax|surcharge|line_items|payment_method_details|platform|application/i.test(k))); } catch (_) {} }
+  return { conectado: true, cruzadas, pagos: pays.length, detalle, muestra: typeof crudo !== "undefined" ? crudo : null };
 }
 
 // ── Stripe: comisión real por venta ──
