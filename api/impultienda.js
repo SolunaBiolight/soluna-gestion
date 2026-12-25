@@ -1067,7 +1067,10 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       const real = o.stripe?.fee ?? o.whop?.fee ?? (rV > 0 && o.mp?.feeOrig != null && o.mp?.mon === vistaMon ? o.mp.feeOrig / rV : o.mp?.fee);
       // % extra por método (cueva, compra de facturas, IIBB…) que el usuario suma a la comisión de ese medio.
       const esMp = o.mp?.fee != null || o.pasarela === "mercadopago";
-      const extraPct = Number((cfg.extraPct || {})[esMp ? "mercadopago" : "stripe"]) || 0;
+      const esWhop = o.whop?.fee != null || /whop|impulpay/i.test(String(o.pasarela || ""));
+      let extraPct = Number((cfg.extraPct || {})[esWhop ? "whop" : esMp ? "mercadopago" : "stripe"]) || 0;
+      // Impulpay: adelanto de saldo (2%) y conversión a USD (0,5% si la venta no fue en dólares).
+      if (esWhop) { if (cfg.whopAdelanto) extraPct += 2; if (cfg.whopUsd && String(o.buyer_moneda || o.moneda || "USD").toUpperCase() !== "USD") extraPct += 0.5; }
       const com = (real != null ? real : usd * feePct / 100 + feeFijo) + usd * extraPct / 100;
       f.comisiones += com; if (real == null) f.comisionesEstimadas += com;
       // Reembolso/contracargo: se resta en el DÍA DE LA VENTA (para que el profit de ese día sea el real).
@@ -1399,7 +1402,7 @@ export default async function handler(req, res) {
       return res.json({
         url: `https://${host}/api/impultienda?action=webhook&k=${cfg.hookKey}`,
         tieneFirma: !!cfg.secretEnc, tieneStripe: !!cfg.stripeEnc, tieneWhop: !!cfg.whopEnc, stripeExtra: (cfg.stripeExtra || []).map(x => ({ nombre: x.nombre, at: x.at })),
-        feePct: cfg.feePct ?? 2.9, feeFijo: cfg.feeFijo ?? 0.3, extraPct: cfg.extraPct || {}, tieneMp: await (async () => { try { return !!(await getValidMLToken(db, uid))?.accessToken; } catch (_) { return false; } })(), mpCuentas: (((await db.collection("users").doc(uid).get()).data()?.stores) || []).filter(x => x.type === "mercadopago").map(x => ({ nombre: x.nickname || x.email || String(x.userId), id: String(x.userId), vinculada: !!x.vinculoDe })), gastosFijos: cfg.gastosFijos || [],
+        feePct: cfg.feePct ?? 2.9, feeFijo: cfg.feeFijo ?? 0.3, extraPct: cfg.extraPct || {}, whopAdelanto: !!cfg.whopAdelanto, whopUsd: !!cfg.whopUsd, tieneMp: await (async () => { try { return !!(await getValidMLToken(db, uid))?.accessToken; } catch (_) { return false; } })(), mpCuentas: (((await db.collection("users").doc(uid).get()).data()?.stores) || []).filter(x => x.type === "mercadopago").map(x => ({ nombre: x.nickname || x.email || String(x.userId), id: String(x.userId), vinculada: !!x.vinculoDe })), gastosFijos: cfg.gastosFijos || [],
         paises: cfg.paises || {}, dominios: cfg.dominios || {}, tiendas, ordenes: os.size, ultimaPrueba: cfg.ultimaPrueba || null,
       });
     }
@@ -1596,7 +1599,9 @@ export default async function handler(req, res) {
       if (b.feePct != null && isFinite(Number(b.feePct))) patch.feePct = Number(b.feePct);
       if (Array.isArray(b.gastosFijos)) patch.gastosFijos = b.gastosFijos.slice(0, 50).map(g => ({ nombre: String(g.nombre || "").slice(0, 60), monto: Math.max(0, Number(g.monto) || 0) })).filter(g => g.nombre || g.monto);
       if (b.feeFijo != null && isFinite(Number(b.feeFijo))) patch.feeFijo = Number(b.feeFijo);
-      if (b.extraPct && typeof b.extraPct === "object") patch.extraPct = { stripe: Math.min(100, Math.max(0, Number(b.extraPct.stripe) || 0)), mercadopago: Math.min(100, Math.max(0, Number(b.extraPct.mercadopago) || 0)) };
+      if (b.extraPct && typeof b.extraPct === "object") patch.extraPct = { stripe: Math.min(100, Math.max(0, Number(b.extraPct.stripe) || 0)), mercadopago: Math.min(100, Math.max(0, Number(b.extraPct.mercadopago) || 0)), whop: Math.min(100, Math.max(0, Number(b.extraPct.whop) || 0)) };
+      if (typeof b.whopAdelanto === "boolean") patch.whopAdelanto = b.whopAdelanto;
+      if (typeof b.whopUsd === "boolean") patch.whopUsd = b.whopUsd;
       if (b.paises && typeof b.paises === "object") patch.paises = Object.fromEntries(Object.entries(b.paises).map(([k, v]) => [String(k), paisesDe(v).join(" ").slice(0, 60)]).filter(([, v]) => v));
       // Dominios de cada tienda (el link de un anuncio que lleve ahí se asigna a esa tienda aunque no tenga UTM): {store_id: "host host"}.
       if (b.dominios && typeof b.dominios === "object") patch.dominios = Object.fromEntries(Object.entries(b.dominios).map(([k, v]) => [String(k), hostsDe(v)]).filter(([, v]) => v.length));
