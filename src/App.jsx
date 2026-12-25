@@ -18375,6 +18375,21 @@ function ConfigScreen({T, user, onBack, onNavigate, darkMode, onToggleDark, orgs
               },
             },
             {
+              key:"whop", group:"Pasarelas", label:"Impulpay (Whop)",
+              sub: userDoc?.whopCobros?.conectado ? "Conectado · lee la comisión real de cada cobro" : "Si cobrás con Impulpay: Growith lee la comisión real de cada venta (API key de Whop)",
+              connected:!!userDoc?.whopCobros?.conectado, disabled:false, brand:"#FA4616", iconBg:"#fff",
+              icon:<span style={{fontWeight:800,color:"#FA4616",fontSize:18}}>W</span>,
+              onConnect: async ()=>{
+                const k = await appPrompt("Pegá una API key de Whop.\n\nEn Whop: Dashboard → Developer → API keys, con permisos payment:basic:read y member:email:read. Se guarda cifrada.","",{okLabel:"Conectar"});
+                if(!k||!String(k).trim()) return;
+                try { const j = await authFetch(`/api/impultienda?action=config_set&uid=${user.uid}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({whop_key:String(k).trim()})}).then(r=>r.json()); if (j.error) { appAlert(j.error); return; } setMsg("Impulpay conectado."); } catch(e) { appAlert("Error: "+e.message); }
+              },
+              onDisconnect: async ()=>{
+                if(!await appConfirm("¿Desconectar Impulpay (Whop)?",{danger:true,okLabel:"Quitar"})) return;
+                try { await authFetch(`/api/impultienda?action=config_set&uid=${user.uid}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({whop_key:null})}); setMsg("Impulpay desconectado."); } catch(e){ appAlert("Error: "+e.message); }
+              },
+            },
+            {
               key:"meta", group:"Publicidad", label:"Meta Ads", sub: metaConnected ? "Facebook + Instagram" : (META_OAUTH_OK ? "Facebook + Instagram: conectá en un clic y el gasto entra solo al Dashboard" : "Facebook + Instagram: campañas, análisis y el gasto en tu Dashboard"),
               connected:!!metaConnected, disabled:false, brand:"#1877F2", iconBg:"#fff",
               icon:<BrandIcon name="meta" size={30}/>,

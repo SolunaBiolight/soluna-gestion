@@ -1593,8 +1593,9 @@ export default async function handler(req, res) {
         const r = await fetch("https://api.whop.com/api/v1/payments?first=1", { headers: { Authorization: `Bearer ${k}` } });
         if (!r.ok) { const j = await r.json().catch(() => ({})); return res.status(400).json({ error: `Whop rechazó la clave: ${j.error?.message || r.status}. Tiene que tener permiso de lectura de pagos (payment:basic:read) y mails (member:email:read).` }); }
         patch.whopEnc = cifrar(k);
+        await db.collection("users").doc(uid).set({ whopCobros: { conectado: true, at: new Date().toISOString() } }, { merge: true });
       }
-      if (b.whop_key === null) patch.whopEnc = FieldValue.delete();
+      if (b.whop_key === null) { patch.whopEnc = FieldValue.delete(); await db.collection("users").doc(uid).set({ whopCobros: FieldValue.delete() }, { merge: true }); }
       if (b.stripe_key === null) { patch.stripeEnc = FieldValue.delete(); await db.collection("users").doc(uid).set({ stripeCobros: FieldValue.delete() }, { merge: true }); }
       if (b.feePct != null && isFinite(Number(b.feePct))) patch.feePct = Number(b.feePct);
       if (Array.isArray(b.gastosFijos)) patch.gastosFijos = b.gastosFijos.slice(0, 50).map(g => ({ nombre: String(g.nombre || "").slice(0, 60), monto: Math.max(0, Number(g.monto) || 0) })).filter(g => g.nombre || g.monto);
