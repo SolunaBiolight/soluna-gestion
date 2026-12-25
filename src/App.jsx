@@ -19276,7 +19276,7 @@ function GhImpVentasLista({T,ventas,prom,uid,onCambio}){
   if(!ventas.length) return null;
   const th={textAlign:"right",padding:"8px 10px",fontSize:DS.font.sm,color:T.textSm,fontWeight:DS.w.semibold,whiteSpace:"nowrap"};
   const td={textAlign:"right",padding:"9px 10px",fontSize:DS.font.md,color:T.text,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"};
-  const FUENTE={stripe:["Stripe",T.green],mercadopago:["Mercado Pago",T.blue],whop:["Impulpay","#FA4616"],estimada:["Estimada",T.orange]};
+  const FUENTE={stripe:["Stripe",T.green],mercadopago:["Mercado Pago",T.blue],whop:["Impulpay","#FF8A5C"],estimada:["Estimada",T.orange]};
   return (<>
     <div style={{fontSize:16,fontWeight:800,color:T.text,letterSpacing:-0.3,margin:"14px 0 0",display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>Ventas · una por una
       <span style={{fontSize:DS.font.sm,fontWeight:500,color:T.textSm}}>{lista.length} {prom?`· estimadas al ${prom.pct.toFixed(1)}%${prom.real?" (promedio real de Stripe)":" (cargado a mano)"}`:""}</span>
