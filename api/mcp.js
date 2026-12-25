@@ -1465,7 +1465,7 @@ async function runTool(db, uid, name, args, origin, grantId) {
       por_tienda: Object.values(porTienda).map(t => ({ ...t, ventas: r2(t.ventas), gasto: r2(t.gasto), comisiones: r2(t.comisiones), reembolsos: r2(t.reembolsos), ganancia: r2(t.ventas - t.gasto - t.comisiones - t.reembolsos), roas: t.gasto ? r2(t.ventas / t.gasto) : null })),
       por_hora: Object.entries(porHoraT).map(([hora, v]) => ({ hora, ventas: r2(v.ventas), n: v.n, gasto: r2(v.gasto) })),
       campanas: (r.campanas || []).slice(0, 40).map(c => ({ campana: c.nombre, tienda: (r.tiendas || []).find(t => t.id === c.tienda)?.nombre || null, gasto: r2(c.gasto), ventas: c.n, facturacion: r2(c.ventas), roas: c.roas ? r2(c.roas) : null, cpa: c.cpa ? r2(c.cpa) : null, ganancia: r2(c.ganancia), meta_dice: c.metaDice ? { compras: c.metaDice.compras, valor: r2(c.metaDice.valor) } : null, anuncios: (c.anuncios || []).slice(0, 15).map(a => ({ anuncio: a.anuncio, ventas: a.n, facturacion: r2(a.ventas) })) })),
-      avisos: { gasto_meta_sin_hora: r2(r.meta?.sinHora || 0), errores_meta: r.meta?.errores || [], stripe: r.stripe, mercadopago: r.mp },
+      avisos: { gasto_meta_sin_hora: r2(r.meta?.sinHora || 0), errores_meta: r.meta?.errores || [], stripe: r.stripe, mercadopago: r.mp, whop: r.whop },
     };
   }
   if (name === "meta_administrador") return { fecha_hora_actual: fecha, ...(await metaAdministrador(db, uid, args)) };

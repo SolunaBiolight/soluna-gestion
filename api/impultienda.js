@@ -328,6 +328,7 @@ async function whopComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
       if (after) q.set("after", after);
       const j = await fetch(`https://api.whop.com/api/v1/payments?${q}`, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.json());
       if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
+      if (i === 0) var crudo = (j.data || []).slice(0, 3).map(p => ({ id: p.id, status: p.status, substatus: p.substatus, paid_at: p.paid_at, created_at: p.created_at, email: !!p.customer_email, total: p.total, usd_total: p.usd_total, after: p.amount_after_fees, keys: Object.keys(p).slice(0, 60) }));
       pays.push(...(j.data || []).filter(p => p.status === "paid" || p.paid_at));
       if (!j.page_info?.has_next_page) break;
       after = j.page_info.end_cursor;
@@ -360,7 +361,7 @@ async function whopComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { whop: o.whop }, { merge: true }); esc++;
   }
   if (esc) await batch.commit().catch(() => {});
-  return { conectado: true, cruzadas, pagos: pays.length };
+  return { conectado: true, cruzadas, pagos: pays.length, muestra: typeof crudo !== "undefined" ? crudo : null };
 }
 
 // ── Stripe: comisión real por venta ──
