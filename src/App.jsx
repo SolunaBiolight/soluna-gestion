@@ -19276,7 +19276,7 @@ function GhImpVentasLista({T,ventas,prom,uid,onCambio}){
   if(!ventas.length) return null;
   const th={textAlign:"right",padding:"8px 10px",fontSize:DS.font.sm,color:T.textSm,fontWeight:DS.w.semibold,whiteSpace:"nowrap"};
   const td={textAlign:"right",padding:"9px 10px",fontSize:DS.font.md,color:T.text,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"};
-  const FUENTE={stripe:["Stripe",T.green],mercadopago:["Mercado Pago",T.blue],estimada:["Estimada",T.orange]};
+  const FUENTE={stripe:["Stripe",T.green],mercadopago:["Mercado Pago",T.blue],whop:["Impulpay",T.green],estimada:["Estimada",T.orange]};
   return (<>
     <div style={{fontSize:16,fontWeight:800,color:T.text,letterSpacing:-0.3,margin:"14px 0 0",display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>Ventas · una por una
       <span style={{fontSize:DS.font.sm,fontWeight:500,color:T.textSm}}>{lista.length} {prom?`· estimadas al ${prom.pct.toFixed(1)}%${prom.real?" (promedio real de Stripe)":" (cargado a mano)"}`:""}</span>
@@ -19319,7 +19319,7 @@ function GhImpVentasLista({T,ventas,prom,uid,onCambio}){
                   <Btn T={T} size="sm" variant="ghost" disabled={busy===v.order_id} onClick={()=>noContar(v)} title="Venta que en realidad no salió (prueba, duplicado): deja de contar en todo el Dashboard sin borrarla">No contar</Btn>
                 </div>
                 <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"6px 14px",fontSize:DS.font.sm,alignContent:"start"}}>
-                  {[["Cobrado",`${v.totalOriginal.toLocaleString("es-AR",{maximumFractionDigits:2})} ${v.monedaOriginal}`],["Pasarela",v.pasarela||"—"],["Comisión",v.fuente==="stripe"?"Real, de Stripe":v.fuente==="mercadopago"?"Real, de Mercado Pago":`Estimada${v.importado?" · importada sin email":""}`],["ID de Stripe",v.stripe_id||"—"],["Campaña (UTM)",v.campana||"—"],["Anuncio (UTM)",v.anuncio||"—"]].map(([l,x])=>(
+                  {[["Cobrado",`${v.totalOriginal.toLocaleString("es-AR",{maximumFractionDigits:2})} ${v.monedaOriginal}`],["Pasarela",v.pasarela||"—"],["Comisión",v.fuente==="stripe"?"Real, de Stripe":v.fuente==="mercadopago"?"Real, de Mercado Pago":v.fuente==="whop"?"Real, de Impulpay (Whop)":`Estimada${v.importado?" · importada sin email":""}`],["ID de Stripe",v.stripe_id||"—"],["Campaña (UTM)",v.campana||"—"],["Anuncio (UTM)",v.anuncio||"—"]].map(([l,x])=>(
                     <div key={l}><div style={{color:T.textSm}}>{l}</div><div style={{color:T.text,fontWeight:DS.w.semibold,wordBreak:"break-all"}}>{x}</div></div>))}
                 </div>
               </div>
