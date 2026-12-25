@@ -370,7 +370,8 @@ async function whopComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
   let detalle = null;
   if (pays[0]) { try { const d = await fetch(`https://api.whop.com/api/v1/payments/${pays[0].id}`, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.json());
     detalle = Object.fromEntries(Object.entries(d).filter(([k]) => /fee|amount|total|net|charge|tax|surcharge|line_items|payment_method_details|platform|application/i.test(k))); } catch (_) {} }
-  return { conectado: true, cruzadas, pagos: pays.length, ajuste, detalle, muestra: typeof crudo !== "undefined" ? crudo : null };
+  const lista = pays.map(p => ({ at: p.paid_at || p.created_at, total: p.total?.amount, mon: p.total?.currency, after: p.amount_after_fees?.amount, afterMon: p.amount_after_fees?.currency, usd: p.usd_total?.amount, charged: p.amount_charged?.amount, chargedMon: p.amount_charged?.currency, presentment: p.presentment_total?.amount, presentmentMon: p.presentment_total?.currency }));
+  return { conectado: true, cruzadas, pagos: pays.length, ajuste, detalle, lista, muestra: typeof crudo !== "undefined" ? crudo : null };
 }
 
 // ── Stripe: comisión real por venta ──
