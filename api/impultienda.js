@@ -357,7 +357,7 @@ async function whopComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     if (tot == null || neto == null) continue;
     const fee = aUsd(Math.max(0, tot - neto), cur, fx); if (fee == null) continue;
     usados.add(p.id); cruzadas++;
-    o.whop = { id: p.id, fee, neto: aUsd(neto, cur, fx), at: new Date().toISOString() };
+    o.whop = { id: p.id, fee, neto: aUsd(neto, cur, fx), netoOrig: neto, mon: cur, at: new Date().toISOString() };
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { whop: o.whop }, { merge: true }); esc++;
   }
   if (esc) await batch.commit().catch(() => {});
@@ -397,6 +397,7 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
   for (const o of ordenes) {
     if (o.stripe?.bt) {
       usados.add(o.stripe.bt); cruzadas++;
+      if (porBt[o.stripe.bt] && o.stripe.libera === undefined) { const t = porBt[o.stripe.bt]; o.stripe = { ...o.stripe, libera: t.available_on ? new Date(t.available_on * 1000).toISOString() : null, netoOrig: t.net / 100, mon: String(t.currency || "").toUpperCase() }; if (o.stripe.det) { batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { stripe: o.stripe }, { merge: true }); escrituras++; } }
       if (!o.stripe.det && porBt[o.stripe.bt]) { const t = porBt[o.stripe.bt]; o.stripe = { ...o.stripe, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx) }; batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { stripe: o.stripe }, { merge: true }); escrituras++; }
       continue;
     }
@@ -428,7 +429,7 @@ async function stripeComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     const t = cand[0]; usados.add(t.id);
     const fee = aUsd(t.fee / 100, t.currency, fx);
     if (fee == null) continue;
-    o.stripe = { bt: t.id, kid: t._kid, fee, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx), at: new Date().toISOString() };
+    o.stripe = { bt: t.id, kid: t._kid, fee, det: detDe(t), neto: aUsd(t.net / 100, t.currency, fx), libera: t.available_on ? new Date(t.available_on * 1000).toISOString() : null, netoOrig: t.net / 100, mon: String(t.currency || "").toUpperCase(), at: new Date().toISOString() };
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { stripe: o.stripe }, { merge: true });
     escrituras++; cruzadas++;
   }
@@ -609,7 +610,12 @@ async function mpComisiones(db, uid, ordenes, desdeMs, hastaMs) {
     const neto = Number(p.transaction_details?.net_received_amount);
     const fee = isFinite(neto) && neto > 0 ? Number(p.transaction_amount) - neto : (p.fee_details || []).filter(fd => fd.fee_payer !== "payer").reduce((a, fd) => a + (Number(fd.amount) || 0), 0);
     const usd = aUsd(fee, p.currency_id, fx); if (usd == null) continue;
-    o.mp = { id: p.id, fee: usd, feeOrig: fee, mon: String(p.currency_id || "").toUpperCase(), v2: true, v3: true };
+    const NOM_MP = { mercadopago_fee: "Comisión de Mercado Pago", application_fee: "Comisión de Impultienda", financing_fee: "Costo de cuotas", shipping_fee: "Envío" };
+    const detMp = (p.fee_details || []).filter(fd => fd.fee_payer !== "payer" && Number(fd.amount)).map(fd => ({ tipo: fd.type, desc: NOM_MP[fd.type] || fd.type, monto: aUsd(Number(fd.amount), p.currency_id, fx) ?? 0 }));
+    const sumDet = detMp.reduce((a, d) => a + d.monto, 0);
+    if (detMp.length && usd - sumDet > 0.01) detMp.push({ tipo: "retenciones", desc: "Impuestos y retenciones", monto: usd - sumDet });
+    o.mp = { id: p.id, fee: usd, feeOrig: fee, mon: String(p.currency_id || "").toUpperCase(), v2: true, v3: true, det: detMp.length ? detMp : null,
+      libera: p.money_release_date || null, netoOrig: isFinite(neto) ? neto : Number(p.transaction_amount) - fee };
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { mp: o.mp }, { merge: true }); n++; cruzadas++;
   }
   // Ventas cuyo webhook de Impultienda nunca llegó: el pago de MP trae external_reference "<store_id>:<order_id>"
@@ -1073,6 +1079,17 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       // Impulpay: adelanto de saldo (2%) y conversión a USD (0,5% si la venta no fue en dólares).
       if (esWhop) { if (cfg.whopAdelanto) extraPct += 2; if (cfg.whopUsd && String(o.buyer_moneda || o.moneda || "USD").toUpperCase() !== "USD") extraPct += 0.5; }
       const com = (real != null ? real : usd * feePct / 100 + feeFijo) + usd * extraPct / 100;
+      // Desglose de la comisión para la venta: lo que da la pasarela + los extras que suma el usuario.
+      const baseCom = real != null ? real : usd * feePct / 100 + feeFijo;
+      let comDet = o.stripe?.fee != null ? (o.stripe.det || null) : o.whop?.fee != null ? [{ tipo: "whop", desc: "Comisión de Impulpay (Whop + Impultienda)", monto: o.whop.fee }] : o.mp?.fee != null ? (o.mp.det || null) : null;
+      if (!comDet) comDet = [{ tipo: "base", desc: real != null ? (o.mp?.fee != null ? "Comisión de Mercado Pago" : "Comisión") : `Comisión estimada (${feePct.toFixed(1)}%)`, monto: baseCom }];
+      else { const sd = comDet.reduce((a, d) => a + (d.monto || 0), 0); if (Math.abs(baseCom - sd) > 0.01) comDet = [...comDet, { tipo: "ajuste", desc: "Otros cargos", monto: baseCom - sd }]; }
+      if (esWhop && cfg.whopAdelanto) comDet = [...comDet, { tipo: "adelanto", desc: "Impulpay: adelanto de saldo (2%)", monto: usd * 0.02 }];
+      if (esWhop && cfg.whopUsd && String(o.buyer_moneda || o.moneda || "USD").toUpperCase() !== "USD") comDet = [...comDet, { tipo: "conversion", desc: "Impulpay: conversión a dólares (0,5%)", monto: usd * 0.005 }];
+      const extraUsr = Number((cfg.extraPct || {})[esWhop ? "whop" : esMp ? "mercadopago" : "stripe"]) || 0;
+      if (extraUsr) comDet = [...comDet, { tipo: "extra", desc: `Extra que cargaste (${extraUsr}%)`, monto: usd * extraUsr / 100 }];
+      const libSrc = o.stripe?.fee != null ? o.stripe : o.mp?.fee != null ? o.mp : o.whop?.fee != null ? o.whop : null;
+      const libera = libSrc ? { fecha: libSrc.libera || null, monto: libSrc.netoOrig ?? null, moneda: libSrc.mon || null } : null;
       f.comisiones += com; if (real == null) f.comisionesEstimadas += com;
       // Reembolso/contracargo: se resta en el DÍA DE LA VENTA (para que el profit de ese día sea el real).
       // Stripe no devuelve la comisión: la comisión queda y se resta todo lo devuelto.
@@ -1083,7 +1100,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       f.reembolsos += reemb;
       cv.comisiones += com;
       const atr = atribuirUtm(o.utm, idxUtm);
-      ventasLista.push({ tid, campKey: ck, ad, adId: atr?.a || null, adsetId: atr?.s || null, campId: atr?.c || null, utmRaw: !!o.utm, comisionDetalle: o.stripe?.det || null, orden: o.orden ?? o.order_id, fecha: a.fecha, hora: a.hora, at: o.ev_approved, tienda: tiendasMap[tid]?.nombre || o.store_nombre || tid,
+      ventasLista.push({ tid, campKey: ck, ad, adId: atr?.a || null, adsetId: atr?.s || null, campId: atr?.c || null, utmRaw: !!o.utm, comisionDetalle: comDet, libera, orden: o.orden ?? o.order_id, fecha: a.fecha, hora: a.hora, at: o.ev_approved, tienda: tiendasMap[tid]?.nombre || o.store_nombre || tid,
         total: usd, totalOriginal: Number(o.buyer_total ?? o.total) || 0, monedaOriginal: o.buyer_moneda || o.moneda || "USD", post_compra: !!o.post_compra,
         comision: com, fuente: o.stripe?.fee != null ? "stripe" : o.whop?.fee != null ? "whop" : o.mp?.fee != null ? "mercadopago" : "estimada", stripe_id: o.stripe?.bt || null,
         pasarela: o.pasarela || null, campana: o.utm?.utm_campaign || null, anuncio: (o.utm?.utm_content && idxUtm?.a?.[o.utm.utm_content]?.[0]) || o.utm?.utm_content || null, importado: !!o.importado,
