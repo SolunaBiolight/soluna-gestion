@@ -19238,7 +19238,7 @@ function GhImpCards({T,cards,editar,setEditar}){
   </>);
 }
 // Ventas una por una (debajo de las tiendas): para controlar la comisión de cada cobro.
-function GhImpVentasLista({T,ventas,prom,uid,onCambio}){
+function GhImpVentasLista({T,ventas,prom,whopAj,uid,onCambio}){
   const [busy,setBusy]=useState(null);
   const noContar=async(v)=>{
     if(!await appConfirm(`¿Dejar de contar la venta #${v.orden}${v.email?` (${v.email})`:""}? Sale del Dashboard, de las campañas y de las comisiones como si no hubiera existido${v.post_compra?"":"; sus post-compra (mismo comprador, hasta 3 h después) también"}. No se borra ni se reembolsa nada en Stripe.`,{danger:true,okLabel:"No contar"})) return;
@@ -19279,7 +19279,7 @@ function GhImpVentasLista({T,ventas,prom,uid,onCambio}){
   const FUENTE={stripe:["Stripe",T.green],mercadopago:["Mercado Pago",T.blue],whop:["Impulpay","#FF8A5C"],estimada:["Estimada",T.orange]};
   return (<>
     <div style={{fontSize:16,fontWeight:800,color:T.text,letterSpacing:-0.3,margin:"14px 0 0",display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>Ventas · una por una
-      <span style={{fontSize:DS.font.sm,fontWeight:500,color:T.textSm}}>{lista.length} {prom?`· estimadas al ${prom.pct.toFixed(1)}%${prom.real?" (promedio real de Stripe)":" (cargado a mano)"}`:""}</span>
+      <span style={{fontSize:DS.font.sm,fontWeight:500,color:T.textSm}}>{lista.length} {prom?`· estimadas al ${prom.pct.toFixed(1)}%${prom.real?" (promedio real de Stripe)":" (cargado a mano)"}`:""}{whopAj?.promedio!=null?` · Impulpay promedio ${whopAj.promedio.toFixed(1)}%${whopAj.pct!=null?` (≈${whopAj.pct.toFixed(1)}% + US$ ${whopAj.fijo.toFixed(2)} fijo)`:""}`:""}</span>
       <input value={q} onChange={e=>{setQ(e.target.value);setN(50);}} placeholder="Buscar orden, email o tienda…" style={{...InputStyle(T),marginLeft:"auto",width:200,fontSize:DS.font.sm}}/>
     </div>
     <Card T={T} padding="sm" style={{overflowX:"auto"}}>
@@ -19894,14 +19894,14 @@ function AppImpultiendaDash({T,user,tab="dashboard",setTab}){
                         {tablaT("Campañas de la tienda","Campaña",cT.map(c=>filaT(c.key,c.nombre,c.cuentaNombre||null,{ventas:c.ventas||0,n:c.n||0,gasto:c.gasto||0,comisiones:c.comisiones||0,ganancia:c.ganancia||0,roas:c.roas,cpa:c.cpa})))}
                         {cT.length===0&&!vacia&&<div style={{fontSize:DS.font.sm,color:T.textSm}}>Ninguna campaña quedó asignada a esta tienda: el gasto de arriba viene del reparto por link de los anuncios.</div>}
                         <div style={{display:"flex",gap:DS.sp.sm,flexWrap:"wrap"}}><Btn T={T} size="sm" variant="secondary" onClick={()=>{ setTiendaSel(ti.id); ir("hora"); }}>Ver por hora</Btn></div>
-                        {ventasT.length>0&&<GhImpVentasLista T={T} ventas={ventasT} prom={data.comisionPromedio} uid={uid} onCambio={()=>cargar(true)}/>}
+                        {ventasT.length>0&&<GhImpVentasLista T={T} ventas={ventasT} prom={data.comisionPromedio} whopAj={data.whop?.ajuste} uid={uid} onCambio={()=>cargar(true)}/>}
                       </div>);
                     })()}
                   </Card>);
                 })}
               </>);
             })()}
-            <GhImpVentasLista T={T} ventas={data.ventas||[]} prom={data.comisionPromedio} uid={uid} onCambio={()=>cargar(true)}/>
+            <GhImpVentasLista T={T} ventas={data.ventas||[]} prom={data.comisionPromedio} whopAj={data.whop?.ajuste} uid={uid} onCambio={()=>cargar(true)}/>
           </>)}
           {vista==="hora" && data && filas.length>0 && (<>
             {kpis(ghImpSumar(filasH),false)}

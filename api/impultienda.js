@@ -361,10 +361,16 @@ async function whopComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
     batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { whop: o.whop }, { merge: true }); esc++;
   }
   if (esc) await batch.commit().catch(() => {});
+  // Whop no parte la comisión: se deduce "% + fijo" con una recta sobre los pagos del período (en USD).
+  let ajuste = null;
+  { const pts = pays.map(p => { const t = num(p.total), a = num(p.amount_after_fees), cur = String(p.total?.currency || p.currency || "usd").toUpperCase(); const u = num(p.usd_total) ?? aUsd(t || 0, cur, fx); const f = t != null && a != null ? aUsd(t - a, cur, fx) : null; return u && f != null ? [u, f] : null; }).filter(Boolean);
+    if (pts.length >= 3) { const n = pts.length, sx = pts.reduce((a, p) => a + p[0], 0), sy = pts.reduce((a, p) => a + p[1], 0), sxx = pts.reduce((a, p) => a + p[0] * p[0], 0), sxy = pts.reduce((a, p) => a + p[0] * p[1], 0);
+      const den = n * sxx - sx * sx; if (den > 0) { const m = (n * sxy - sx * sy) / den, b = (sy - m * sx) / n; if (m > 0 && b >= 0) ajuste = { pct: m * 100, fijo: b, promedio: sy / sx * 100, n }; } }
+    if (!ajuste && pts.length) { const sx = pts.reduce((a, p) => a + p[0], 0), sy = pts.reduce((a, p) => a + p[1], 0); ajuste = { pct: null, fijo: null, promedio: sy / sx * 100, n: pts.length }; } }
   let detalle = null;
   if (pays[0]) { try { const d = await fetch(`https://api.whop.com/api/v1/payments/${pays[0].id}`, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.json());
     detalle = Object.fromEntries(Object.entries(d).filter(([k]) => /fee|amount|total|net|charge|tax|surcharge|line_items|payment_method_details|platform|application/i.test(k))); } catch (_) {} }
-  return { conectado: true, cruzadas, pagos: pays.length, detalle, muestra: typeof crudo !== "undefined" ? crudo : null };
+  return { conectado: true, cruzadas, pagos: pays.length, ajuste, detalle, muestra: typeof crudo !== "undefined" ? crudo : null };
 }
 
 // ── Stripe: comisión real por venta ──
@@ -1084,9 +1090,9 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       const com = (real != null ? real : usd * feePct / 100 + feeFijo) + usd * extraPct / 100;
       // Desglose de la comisión para la venta: lo que da la pasarela + los extras que suma el usuario.
       const baseCom = real != null ? real : usd * feePct / 100 + feeFijo;
-      let comDet = o.stripe?.fee != null ? (o.stripe.det || null) : o.whop?.fee != null ? [{ tipo: "whop", desc: "Comisión de Impulpay (Whop + Impultienda)", monto: o.whop.fee }] : o.mp?.fee != null ? (o.mp.det || null) : null;
+      let comDet = o.stripe?.fee != null ? (o.stripe.det || null) : o.whop?.fee != null ? (whop?.ajuste?.pct != null ? [{ tipo: "whop_pct", desc: `Impulpay: porcentaje (≈${whop.ajuste.pct.toFixed(1)}%)`, monto: usd * whop.ajuste.pct / 100 }, { tipo: "whop_fijo", desc: `Impulpay: fijo por venta (≈US$ ${whop.ajuste.fijo.toFixed(2)})`, monto: whop.ajuste.fijo }] : [{ tipo: "whop", desc: "Comisión de Impulpay (Whop + Impultienda)", monto: o.whop.fee }]) : o.mp?.fee != null ? (o.mp.det || null) : null;
       if (!comDet) comDet = [{ tipo: "base", desc: real != null ? (o.mp?.fee != null ? "Comisión de Mercado Pago" : "Comisión") : `Comisión estimada (${feePct.toFixed(1)}%)`, monto: baseCom }];
-      else { const sd = comDet.reduce((a, d) => a + (d.monto || 0), 0); if (Math.abs(baseCom - sd) > 0.01) comDet = [...comDet, { tipo: "ajuste", desc: "Otros cargos", monto: baseCom - sd }]; }
+      else { const sd = comDet.reduce((a, d) => a + (d.monto || 0), 0); if (Math.abs(baseCom - sd) > 0.01) comDet = [...comDet, { tipo: "ajuste", desc: o.whop?.fee != null ? "Impulpay: diferencia de redondeo/cambio" : "Otros cargos", monto: baseCom - sd }]; }
       if (esWhop && cfg.whopAdelanto) comDet = [...comDet, { tipo: "adelanto", desc: "Impulpay: adelanto de saldo (2%)", monto: usd * 0.02 }];
       if (esWhop && cfg.whopUsd && String(o.buyer_moneda || o.moneda || "USD").toUpperCase() !== "USD") comDet = [...comDet, { tipo: "conversion", desc: "Impulpay: conversión a dólares (0,5%)", monto: usd * 0.005 }];
       const extraUsr = Number((cfg.extraPct || {})[esWhop ? "whop" : esMp ? "mercadopago" : "stripe"]) || 0;
