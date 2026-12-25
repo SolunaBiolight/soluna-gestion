@@ -19286,7 +19286,7 @@ function GhImpVentasLista({T,ventas,prom,uid,onCambio}){
               <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))",gap:18}}>
                 <div style={{fontSize:DS.font.sm}}>
                   <div style={{fontWeight:700,color:T.text,marginBottom:6}}>De dónde sale el profit</div>
-                  {[["Venta",v.total,T.text],...((v.comisionDetalle&&v.comisionDetalle.length)?v.comisionDetalle.map(d=>[`− ${d.desc}`,-d.monto,T.textMd]):[[`− Comisión ${v.fuente==="estimada"?`estimada (${prom?.pct?.toFixed(1)||"?"}%)`:v.fuente==="stripe"?"de Stripe":"de Mercado Pago"}`,-v.comision,T.textMd]]),["− Meta Ads (parte de esta venta)",-(v.meta||0),T.textMd],...(v.disputa?[...(v.disputa.usd>0.005?[[v.disputa.estado==="perdida"?"− Disputa: venta devuelta":"− Disputa: plata retenida",-v.disputa.usd,T.red]]:[]),["− Costo de la disputa",-v.disputa.fee,T.red],...(v.reembolsoUsd-v.disputa.usd-v.disputa.fee>0.005?[["− Reembolso",-(v.reembolsoUsd-v.disputa.usd-v.disputa.fee),T.red]]:[])]:v.reembolsoUsd?[["− Reembolso (la comisión no se devuelve)",-v.reembolsoUsd,T.red]]:[])].map(([l,x,c],ix)=>(
+                  {[["Venta",v.total,T.text],...((v.comisionDetalle&&v.comisionDetalle.length)?v.comisionDetalle.map(d=>[`− ${d.desc}`,-d.monto,T.textMd]):[[`− Comisión ${v.fuente==="estimada"?`estimada (${prom?.pct?.toFixed(1)||"?"}%)`:v.fuente==="stripe"?"de Stripe":v.fuente==="whop"?"de Impulpay (Whop)":"de Mercado Pago"}`,-v.comision,T.textMd]]),["− Meta Ads (parte de esta venta)",-(v.meta||0),T.textMd],...(v.disputa?[...(v.disputa.usd>0.005?[[v.disputa.estado==="perdida"?"− Disputa: venta devuelta":"− Disputa: plata retenida",-v.disputa.usd,T.red]]:[]),["− Costo de la disputa",-v.disputa.fee,T.red],...(v.reembolsoUsd-v.disputa.usd-v.disputa.fee>0.005?[["− Reembolso",-(v.reembolsoUsd-v.disputa.usd-v.disputa.fee),T.red]]:[])]:v.reembolsoUsd?[["− Reembolso (la comisión no se devuelve)",-v.reembolsoUsd,T.red]]:[])].map(([l,x,c],ix)=>(
                     <div key={ix} style={{display:"flex",justifyContent:"space-between",gap:12,padding:"3px 0",color:c}}><span>{l}</span><span style={{fontVariantNumeric:"tabular-nums"}}>{GH_FMT_USD(x)}</span></div>))}
                   <div style={{display:"flex",justifyContent:"space-between",gap:12,padding:"6px 0 0",marginTop:4,borderTop:`1px solid ${T.border}`,fontWeight:800,color:((v.profit??0)-(v.reembolsoUsd||0))>=0?T.green:T.red}}><span>Profit</span><span>{GH_FMT_USD((v.profit??0)-(v.reembolsoUsd||0))} {v.total?`(${(((v.profit??0)-(v.reembolsoUsd||0))/v.total*100).toFixed(0)}%)`:""}</span></div>
                   <div style={{fontSize:10,color:T.textSm,marginTop:6,lineHeight:1.45}}>Meta: gasto de su tienda ese día repartido según cuánto pesó esta venta en la facturación del día.</div>
@@ -19532,7 +19532,7 @@ function ImpultiendaConexion({T,uid,onCambio}){
   const [cfg,setCfg]=useState(null);
   const [secret,setSecret]=useState("");
   const [stripeKey,setStripeKey]=useState("");
-  const [stripeExtraKey,setStripeExtraKey]=useState(""); const [stripeExtraNom,setStripeExtraNom]=useState("");
+  const [stripeExtraKey,setStripeExtraKey]=useState(""); const [whopKey,setWhopKey]=useState(""); const [stripeExtraNom,setStripeExtraNom]=useState("");
   const [fee,setFee]=useState({pct:"2.9",fijo:"0.3"});
   const [gFijos,setGFijos]=useState(null);
   useEffect(()=>{ if(cfg&&gFijos===null) setGFijos((cfg.gastosFijos||[]).map(g=>({nombre:g.nombre,monto:String(g.monto)}))); /* eslint-disable-next-line */ },[cfg]);
@@ -19603,6 +19603,14 @@ function ImpultiendaConexion({T,uid,onCambio}){
             <input type="password" value={stripeExtraKey} onChange={e=>setStripeExtraKey(e.target.value)} placeholder="rk_live_… de otra cuenta" style={{...inp,flex:1,minWidth:200}}/>
             <Btn T={T} size="sm" variant="secondary" onClick={async()=>{ await guardar({stripe_key_extra:stripeExtraKey.trim(),stripe_nombre:stripeExtraNom.trim()||undefined}); setStripeExtraKey(""); setStripeExtraNom(""); }} disabled={guardando||!stripeExtraKey.trim()}>Agregar otra cuenta</Btn>
           </div>)}
+        </div>
+        <div style={{border:`1px solid ${T.border}`,borderRadius:12,padding:"12px 14px",marginTop:DS.sp.sm}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}><b style={{color:T.text,fontSize:DS.font.base}}>Impulpay (Whop)</b><span style={{fontSize:DS.font.sm,color:cfg?.tieneWhop?T.green:T.textSm}}>{cfg?.tieneWhop?"conectado":"sin conectar"}</span>{cfg?.tieneWhop && <span style={{marginLeft:"auto"}}><Btn T={T} size="sm" variant="ghost" onClick={()=>{ if(confirm("¿Desconectar Whop?")) guardar({whop_key:null}); }} disabled={guardando}>Quitar</Btn></span>}</div>
+          <div style={{fontSize:DS.font.sm,color:T.textSm,lineHeight:1.5,margin:"4px 0 8px"}}>API key de Whop (Dashboard → Developer → API keys) con permisos <b>payment:basic:read</b> y <b>member:email:read</b>. Growith lee la comisión real de cada venta cobrada por Impulpay. Se guarda cifrada.</div>
+          {!cfg?.tieneWhop && <div style={{display:"flex",gap:DS.sp.sm,flexWrap:"wrap"}}>
+            <input type="password" value={whopKey} onChange={e=>setWhopKey(e.target.value)} placeholder="API key de Whop" style={{...inp,flex:1,minWidth:240}}/>
+            <Btn T={T} onClick={async()=>{ await guardar({whop_key:whopKey.trim()}); setWhopKey(""); }} disabled={guardando||!whopKey.trim()}>Conectar</Btn>
+          </div>}
         </div>
         {cfg?.tieneStripe ? (
           <div style={{marginTop:DS.sp.md,fontSize:DS.font.sm,color:T.textSm,lineHeight:1.55}}>Las pocas ventas que no se pueden cruzar con su cobro usan el promedio real de tus comisiones de Stripe.</div>

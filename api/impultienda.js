@@ -314,6 +314,55 @@ async function stripeCuentaDeBt(cfg, bt, kid) {
   return null;
 }
 
+// ── Whop (Impulpay): comisión real por venta ──
+// GET /api/v1/payments → fee = total − amount_after_fees. Cruce por email + monto + ±30 min.
+async function whopComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
+  const key = cfg.whopEnc ? descifrar(cfg.whopEnc) : null;
+  if (!key) return { conectado: false };
+  const fx = await fxPorUsd();
+  const pays = [];
+  try {
+    let after = null;
+    for (let i = 0; i < 40; i++) {
+      const q = new URLSearchParams({ first: "100", created_after: new Date(desdeMs - 3600000).toISOString(), created_before: new Date(hastaMs + 3600000).toISOString() });
+      if (after) q.set("after", after);
+      const j = await fetch(`https://api.whop.com/api/v1/payments?${q}`, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.json());
+      if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
+      pays.push(...(j.data || []).filter(p => p.status === "paid" || p.paid_at));
+      if (!j.page_info?.has_next_page) break;
+      after = j.page_info.end_cursor;
+    }
+  } catch (e) { return { conectado: true, error: e.message }; }
+  const usados = new Set(ordenes.map(o => o.whop?.id).filter(Boolean));
+  const batch = db.batch(); let esc = 0, cruzadas = usados.size;
+  const num = (m) => m && m.amount != null ? Number(m.amount) : null;
+  for (const o of ordenes) {
+    if (o.whop?.id || o.stripe?.fee != null || o.mp?.fee != null) continue;
+    const tAp = Date.parse(o.ev_approved || ""); if (!isFinite(tAp)) continue;
+    const uO = aUsd(Number(o.total) || 0, o.moneda, fx);
+    const cand = pays.filter(p => {
+      if (usados.has(p.id)) return false;
+      const t = Date.parse(p.paid_at || p.created_at); if (Math.abs(t - tAp) > 30 * 60000) return false;
+      const mail = String(p.customer_email || "").toLowerCase();
+      if (o.email && mail && mail !== String(o.email).toLowerCase()) return false;
+      const tot = num(p.total), cur = String(p.total?.currency || p.currency || "").toUpperCase();
+      const esp = cur === String(o.buyer_moneda || "").toUpperCase() && o.buyer_total != null ? Number(o.buyer_total) : (cur === String(o.moneda || "").toUpperCase() ? Number(o.total) : null);
+      if (esp != null && tot != null && Math.abs(tot - esp) <= Math.max(0.02, esp * 0.01)) return true;
+      const uP = num(p.usd_total) ?? aUsd(tot || 0, cur, fx);
+      return uP != null && uO ? Math.abs(uP - uO) <= uO * 0.03 : false;
+    }).sort((a, b) => Math.abs(Date.parse(a.paid_at || a.created_at) - tAp) - Math.abs(Date.parse(b.paid_at || b.created_at) - tAp));
+    const p = cand[0]; if (!p) continue;
+    const tot = num(p.total), neto = num(p.amount_after_fees), cur = String(p.total?.currency || p.currency || "usd").toUpperCase();
+    if (tot == null || neto == null) continue;
+    const fee = aUsd(Math.max(0, tot - neto), cur, fx); if (fee == null) continue;
+    usados.add(p.id); cruzadas++;
+    o.whop = { id: p.id, fee, neto: aUsd(neto, cur, fx), at: new Date().toISOString() };
+    batch.set(db.collection("users").doc(uid).collection("impultienda_orders").doc(o.order_id), { whop: o.whop }, { merge: true }); esc++;
+  }
+  if (esc) await batch.commit().catch(() => {});
+  return { conectado: true, cruzadas, pagos: pays.length };
+}
+
 // ── Stripe: comisión real por venta ──
 // Cruce: balance_transaction (type charge) con el cargo expandido → email del
 // comprador + monto + ±10 min de la aprobación. Ambiguo o sin cruce = estimada.
@@ -962,6 +1011,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   const reh = new Set(delRango.filter(o => o.recuperada_stripe && !o.items));
   const [stripe, movs] = await Promise.all([stripeComisiones(db, uid, cfg, delRango.filter(o => !reh.has(o)), desdeMs, hastaMs), stripeMovimientos(db, uid, cfg)]);
   const mp = await mpComisiones(db, uid, delRango, desdeMs, hastaMs);
+  const whop = await whopComisiones(db, uid, cfg, delRango, desdeMs, hastaMs).catch(e => ({ conectado: true, error: e.message }));
   if (reh.size && Array.isArray(stripe.recuperadas)) { const nue = new Set(stripe.recuperadas.map(o => o.order_id));
     for (const a of [ordenes, delRango]) for (let k = a.length - 1; k >= 0; k--) if (reh.has(a[k]) && nue.has(a[k].order_id)) a.splice(k, 1); }
   for (const o of [...(stripe.recuperadas || []), ...(mp.recuperadas || [])]) { ordenes.push(o); delRango.push(o); }
@@ -1014,7 +1064,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       const adRaw = String(o.utm?.utm_content || ""); const ad = String(idxUtm?.a?.[adRaw]?.[0] || adRaw || "sin anuncio").slice(0, 80);
       const av = cv.anuncios[ad] || (cv.anuncios[ad] = { anuncio: ad, ventas: 0, n: 0 }); av.ventas += usd; if (!o.post_compra) av.n += 1;
       // Comisión de MP en la moneda que se mira: el monto exacto que descontó MP, sin pasar por dólar.
-      const real = o.stripe?.fee ?? (rV > 0 && o.mp?.feeOrig != null && o.mp?.mon === vistaMon ? o.mp.feeOrig / rV : o.mp?.fee);
+      const real = o.stripe?.fee ?? o.whop?.fee ?? (rV > 0 && o.mp?.feeOrig != null && o.mp?.mon === vistaMon ? o.mp.feeOrig / rV : o.mp?.fee);
       // % extra por método (cueva, compra de facturas, IIBB…) que el usuario suma a la comisión de ese medio.
       const esMp = o.mp?.fee != null || o.pasarela === "mercadopago";
       const extraPct = Number((cfg.extraPct || {})[esMp ? "mercadopago" : "stripe"]) || 0;
@@ -1031,7 +1081,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       const atr = atribuirUtm(o.utm, idxUtm);
       ventasLista.push({ tid, campKey: ck, ad, adId: atr?.a || null, adsetId: atr?.s || null, campId: atr?.c || null, utmRaw: !!o.utm, comisionDetalle: o.stripe?.det || null, orden: o.orden ?? o.order_id, fecha: a.fecha, hora: a.hora, at: o.ev_approved, tienda: tiendasMap[tid]?.nombre || o.store_nombre || tid,
         total: usd, totalOriginal: Number(o.buyer_total ?? o.total) || 0, monedaOriginal: o.buyer_moneda || o.moneda || "USD", post_compra: !!o.post_compra,
-        comision: com, fuente: o.stripe?.fee != null ? "stripe" : o.mp?.fee != null ? "mercadopago" : "estimada", stripe_id: o.stripe?.bt || null,
+        comision: com, fuente: o.stripe?.fee != null ? "stripe" : o.whop?.fee != null ? "whop" : o.mp?.fee != null ? "mercadopago" : "estimada", stripe_id: o.stripe?.bt || null,
         pasarela: o.pasarela || null, campana: o.utm?.utm_campaign || null, anuncio: (o.utm?.utm_content && idxUtm?.a?.[o.utm.utm_content]?.[0]) || o.utm?.utm_content || null, importado: !!o.importado,
         reembolsada: mov ? mov.reembolso + (disp?.estado === "perdida" ? mov.disputa : 0) > 0.005 : !!(o.ev_refunded || o.ev_chargeback || o.reembolso), reembolso: o.reembolso || null, reembolsoUsd: reemb, disputa: disp, email: o.email || null,
         order_id: o.order_id });
@@ -1179,7 +1229,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   tot.fijos = fijos; tot.fijosMes = fijosMes; tot.aceptaronPost = aceptaron.size;
   tot.roas = tot.gasto ? tot.ventas / tot.gasto : null;
   tot.cpa = tot.n ? tot.gasto / tot.n : null;
-  return { desde, hasta, zona: tz, porCuenta: cuentasLista, filas: lista, totales: tot, tiendas: tiendasLista, campanas: Object.values(campanas).sort((a, b) => (b.ventas + b.gasto) - (a.ventas + a.gasto)), meta: { cuentas: meta.cuentas, sinHora: meta.sinHora, errores: meta.errores }, stripe, mp, comisionPromedio: { pct: feePct, fijo: feeFijo, real: pctReal != null, cruzadas: conFee.length }, ventas: ventasLista.sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, 2000), fx: Object.fromEntries(MONEDAS_VISTA.filter(c => fx[c]).map(c => [c, c === "ARS" && fx._arsVista ? fx._arsVista : fx[c]])), arsCripto: !!fx._arsCripto, arsTipo: fx._arsTipo || null, generado: new Date().toISOString() };
+  return { desde, hasta, zona: tz, porCuenta: cuentasLista, filas: lista, totales: tot, tiendas: tiendasLista, campanas: Object.values(campanas).sort((a, b) => (b.ventas + b.gasto) - (a.ventas + a.gasto)), meta: { cuentas: meta.cuentas, sinHora: meta.sinHora, errores: meta.errores }, stripe, mp, whop, comisionPromedio: { pct: feePct, fijo: feeFijo, real: pctReal != null, cruzadas: conFee.length }, ventas: ventasLista.sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, 2000), fx: Object.fromEntries(MONEDAS_VISTA.filter(c => fx[c]).map(c => [c, c === "ARS" && fx._arsVista ? fx._arsVista : fx[c]])), arsCripto: !!fx._arsCripto, arsTipo: fx._arsTipo || null, generado: new Date().toISOString() };
 }
 
 // Las 16 métricas del Dashboard digital, calculadas en Growith (las usa también el conector de Claude).
@@ -1348,7 +1398,7 @@ export default async function handler(req, res) {
       { const vis = new Set(); for (const d of os.docs) { const o = d.data(); if (!o.store_id || !o.store_nombre || vis.has(o.store_id)) continue; vis.add(o.store_id); const man = (cfg.tiendasManual || {})[o.store_id]; if (tiendas[o.store_id] && !man?.at) tiendas[o.store_id].nombre = o.store_nombre; } }
       return res.json({
         url: `https://${host}/api/impultienda?action=webhook&k=${cfg.hookKey}`,
-        tieneFirma: !!cfg.secretEnc, tieneStripe: !!cfg.stripeEnc, stripeExtra: (cfg.stripeExtra || []).map(x => ({ nombre: x.nombre, at: x.at })),
+        tieneFirma: !!cfg.secretEnc, tieneStripe: !!cfg.stripeEnc, tieneWhop: !!cfg.whopEnc, stripeExtra: (cfg.stripeExtra || []).map(x => ({ nombre: x.nombre, at: x.at })),
         feePct: cfg.feePct ?? 2.9, feeFijo: cfg.feeFijo ?? 0.3, extraPct: cfg.extraPct || {}, tieneMp: await (async () => { try { return !!(await getValidMLToken(db, uid))?.accessToken; } catch (_) { return false; } })(), mpCuentas: (((await db.collection("users").doc(uid).get()).data()?.stores) || []).filter(x => x.type === "mercadopago").map(x => ({ nombre: x.nickname || x.email || String(x.userId), id: String(x.userId), vinculada: !!x.vinculoDe })), gastosFijos: cfg.gastosFijos || [],
         paises: cfg.paises || {}, dominios: cfg.dominios || {}, tiendas, ordenes: os.size, ultimaPrueba: cfg.ultimaPrueba || null,
       });
@@ -1535,6 +1585,13 @@ export default async function handler(req, res) {
         const ex = Array.isArray(cur.stripeExtra) ? [...cur.stripeExtra] : [];
         ex.splice(b.stripe_extra_quitar, 1); patch.stripeExtra = ex;
       }
+      if (typeof b.whop_key === "string" && b.whop_key.trim()) {
+        const k = b.whop_key.trim();
+        const r = await fetch("https://api.whop.com/api/v1/payments?first=1", { headers: { Authorization: `Bearer ${k}` } });
+        if (!r.ok) { const j = await r.json().catch(() => ({})); return res.status(400).json({ error: `Whop rechazó la clave: ${j.error?.message || r.status}. Tiene que tener permiso de lectura de pagos (payment:basic:read) y mails (member:email:read).` }); }
+        patch.whopEnc = cifrar(k);
+      }
+      if (b.whop_key === null) patch.whopEnc = FieldValue.delete();
       if (b.stripe_key === null) { patch.stripeEnc = FieldValue.delete(); await db.collection("users").doc(uid).set({ stripeCobros: FieldValue.delete() }, { merge: true }); }
       if (b.feePct != null && isFinite(Number(b.feePct))) patch.feePct = Number(b.feePct);
       if (Array.isArray(b.gastosFijos)) patch.gastosFijos = b.gastosFijos.slice(0, 50).map(g => ({ nombre: String(g.nombre || "").slice(0, 60), monto: Math.max(0, Number(g.monto) || 0) })).filter(g => g.nombre || g.monto);
