@@ -3012,6 +3012,7 @@ export default async function handler(req, res) {
 
   let platform = 'tiendanube', storeId, accessToken, shop, mlUserId, mlToken;
   let dbRef, demoMain = false;
+  let userData = null; // la misma copia a la que ensureShopifyToken le renueva el token
   try {
     dbRef = initAdmin();
     const userSnap = await dbRef.collection("users").doc(uid).get();
@@ -3019,7 +3020,8 @@ export default async function handler(req, res) {
     // (bloque "Tienda DEMO" más abajo) sin tocar TN / Shopify / ML.
     demoMain = userSnap.exists && esDemo(userSnap.data());
     if (userSnap.exists && !demoMain) {
-      const stores = userSnap.data().stores || [];
+      userData = userSnap.data() || {};
+      const stores = userData.stores || [];
       const tnStore = stores.find(s => s.type === "tiendanube");
       const shStore = stores.find(s => s.type === "shopify");
       const mlStore = stores.find(s => s.type === "mercadolibre" || s.type === "meli");
