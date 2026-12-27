@@ -46060,7 +46060,21 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
   const mpSubTitle = !mpR ? "" : `Ventas de la tienda cobradas con Mercado Pago en el período: ${mpR.total}. Con el cargo real leído de cada pago: ${mpR.conReal}${mpR.pctReal!=null?` (promedio ${pctTxt(mpR.pctReal)}% sobre lo vendido)`:""}. ${mpR.conInfo>0?`Pagadas en más de una cuota: ${mpR.cuotasN}; con cuotas sin interés a tu cargo: ${mpR.finN}. `:""}Sin cargo real (usan ${pctTxt(mpR.pctFallback)}% ${mpR.fallbackEstimado?"estimado":"configurado"}): ${mpR.sinReal}.`;
   const byProduct = rendData?.byProduct || [];
   // Filtro por producto: nombre base de cada fila (las variantes se agrupan).
-  const prodBase = p => p.prod || String(p.nombre||"").split(" · ")[0];
+  // Lo de Mercado Libre va aparte aunque se llame igual: otra publicación, otra pauta.
+  const PROD_ML = " (Mercado Libre)";
+  const prodBase = p => (p.prod || String(p.nombre||"").split(" · ")[0]) + (p.canal==="ml"?PROD_ML:"");
+  // Desde el 27/dic/2026 cada producto lleva solo la pauta de sus anuncios; lo demás va aparte.
+  const adsAt = rendData?.adsAtrib || null;
+  const adsSolo = adsAt?.v===2 && !adsAt.demo;
+  const adsGen = adsSolo ? (adsAt.general||{}) : {};
+  // Pauta sin producto según el canal que se mira: Mercado Ads es de ML, el resto es de la tienda.
+  const adsGenFilas = !adsSolo ? [] : [
+    {id:"meta",l:"Meta",v:adsGen.meta||0,ml:false},{id:"google",l:"Google Ads",v:adsGen.google||0,ml:false},{id:"tiktok",l:"TikTok Ads",v:adsGen.tiktok||0,ml:false},
+    {id:"ml",l:"Mercado Ads",v:adsGen.ml||0,ml:true},{id:"otros",l:"Otros gastos de pauta",v:adsGen.otros||0,ml:null},
+  ].filter(x=>x.v>0.5 && (canalVista==="global" || x.ml===(canalVista==="ml")));
+  const PROD_SECS = [{id:"pauta",l:"Con pauta",d:"tienen anuncios de Meta"},{id:"sin",l:"Tienda, sin pauta",d:"no encontramos anuncios que lleven ahí"},{id:"ml",l:"Mercado Libre",d:"la pauta de Mercado Ads va aparte"}];
+  const prodPids = new Set(byProduct.filter(p=>p.canal!=="ml"&&(p.adSpend||0)>0).map(p=>prodBase(p)));
+  const prodSec = p => p.canal==="ml" ? "ml" : prodPids.has(prodBase(p)) ? "pauta" : "sin";
   const prodFiltroOn = (prodFiltro.sel||[]).length>0 && byProduct.length>0;
   const prodPasaFiltro = p => { if(!prodFiltroOn) return true; const en=prodFiltro.sel.includes(prodBase(p)); return prodFiltro.modo==="sin"?!en:en; };
   const clientes = rendData?.clientes || null;
@@ -46710,10 +46724,11 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
               {prodFiltroOpen && (()=>{
                 const enCanal = p => canalVista==="global" || p.canal===(canalVista==="ml"?"ml":"tienda");
                 const grupos = {};
-                for (const p of byProduct) { if(!enCanal(p)) continue; const b=prodBase(p); const g=grupos[b]||(grupos[b]={nombre:b,rev:0,pn:0,u:0,ml:false,tn:false}); g.rev+=p.revenue||0; g.pn+=((p.profitNeto!=null?p.profitNeto:p.profit)||0); g.u+=p.units||0; if(p.canal==="ml") g.ml=true; else g.tn=true; }
-                for (const n of prodFiltro.sel) if(!grupos[n]) grupos[n]={nombre:n,rev:0,pn:0,u:0,sinVentas:true};
+                for (const p of byProduct) { if(!enCanal(p)) continue; const b=prodBase(p); const g=grupos[b]||(grupos[b]={nombre:b,sec:prodSec(p),rev:0,pn:0,u:0,ads:0,ml:false,tn:false}); g.ads+=p.adSpend||0; g.rev+=p.revenue||0; g.pn+=((p.profitNeto!=null?p.profitNeto:p.profit)||0); g.u+=p.units||0; if(p.canal==="ml") g.ml=true; else g.tn=true; }
+                for (const n of prodFiltro.sel) if(!grupos[n]) grupos[n]={nombre:n,sec:n.endsWith(PROD_ML)?"ml":"sin",rev:0,pn:0,u:0,ads:0,sinVentas:true};
                 const q = prodFiltroQ.trim().toLowerCase();
-                const lista = Object.values(grupos).filter(g=>!q||g.nombre.toLowerCase().includes(q)).sort((a,b)=>b.rev-a.rev);
+                const lista = Object.values(grupos).filter(g=>!q||g.nombre.toLowerCase().includes(q)).sort((a,b)=>Math.max(b.rev,b.ads)-Math.max(a.rev,a.ads));
+                const secs = adsSolo ? PROD_SECS.map(x=>({...x,items:lista.filter(g=>g.sec===x.id)})).filter(x=>x.items.length) : [{id:"todos",items:lista}];
                 const sel = new Set(prodFiltro.sel);
                 const toggle = n => { const x=new Set(sel); if(x.has(n)) x.delete(n); else x.add(n); setProdFiltro({...prodFiltro, sel:[...x]}); };
                 return (
@@ -46721,7 +46736,7 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                   <div style={{position:"absolute",left:0,top:-12,maxWidth:"100%"}}>
                     <div className="gh-dropdown" style={{width:420,maxWidth:"calc(100vw - 32px)",background:T.card,border:`1px solid ${T.border}`,borderRadius:DS.r.xl,boxShadow:"0 2px 6px rgba(0,0,0,0.12), 0 16px 48px rgba(0,0,0,0.28)",padding:"14px 14px 12px",fontFamily:"'Inter',system-ui,sans-serif"}}>
                       <div style={{fontSize:13,fontWeight:700,color:T.text,marginBottom:2}}>Filtrar por producto</div>
-                      <div style={{fontSize:11,color:T.textSm,marginBottom:10,lineHeight:1.5}}>Los números de arriba, el gráfico y la tabla se recalculan con lo que elijas. Al lado de cada producto, lo que te dejó en el período después de la pauta.</div>
+                      <div style={{fontSize:11,color:T.textSm,marginBottom:10,lineHeight:1.5}}>Los números de arriba, el gráfico y la tabla se recalculan con lo que elijas. Al lado de cada producto, lo que te dejó en el período{adsSolo?", descontando solo la pauta de sus propios anuncios":" después de la pauta"}.</div>
                       <div style={{display:"inline-flex",background:T.bg,border:`1px solid ${T.border}`,borderRadius:DS.r.full,padding:2,gap:2,marginBottom:10}}>
                         {[{id:"solo",l:"Ver solo estos"},{id:"sin",l:"Sacar estos"}].map(o=>{ const on=prodFiltro.modo===o.id; return (
                           <button key={o.id} onClick={()=>setProdFiltro({...prodFiltro, modo:o.id})} style={{padding:"6px 14px",fontSize:12,fontWeight:on?700:500,border:"none",borderRadius:DS.r.full,background:on?T.card:"transparent",color:on?T.text:T.textSm,boxShadow:on?DS.shadow.sm:"none",cursor:"pointer",fontFamily:"'Inter',system-ui,sans-serif"}}>{o.l}</button>
@@ -46730,16 +46745,19 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                       <input value={prodFiltroQ} onChange={e=>setProdFiltroQ(e.target.value)} placeholder="Buscar producto" style={{...InputStyle(T),width:"100%",boxSizing:"border-box",marginBottom:8,fontFamily:"'Inter',system-ui,sans-serif"}}/>
                       <div style={{display:"flex",flexDirection:"column",gap:2,maxHeight:320,overflowY:"auto",margin:"0 -4px",padding:"0 4px"}}>
                         {lista.length===0 && <div style={{fontSize:12,color:T.textSm,padding:"8px 4px"}}>No hay productos con ese nombre.</div>}
-                        {lista.map(g=>{ const on=sel.has(g.nombre); return (
+                        {secs.map(sc=>(<React.Fragment key={sc.id}>
+                        {sc.l && <div style={{fontSize:11,color:T.textSm,padding:"8px 8px 3px"}}><b style={{color:T.textMd,fontWeight:700}}>{sc.l}</b> · {sc.d}</div>}
+                        {sc.items.map(g=>{ const on=sel.has(g.nombre); return (
                           <label key={g.nombre} className="gh-hover-surface" style={{display:"flex",alignItems:"center",gap:10,padding:"7px 8px",borderRadius:DS.r.md,cursor:"pointer"}}>
                             <input type="checkbox" checked={on} onChange={()=>toggle(g.nombre)} style={{accentColor:T.accentSolid,flexShrink:0}}/>
                             <span style={{flex:1,minWidth:0}}>
-                              <span style={{display:"block",fontSize:12.5,fontWeight:600,color:T.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={g.nombre}>{g.nombre}</span>
-                              <span style={{display:"block",fontSize:11,color:T.textSm}}>{g.sinVentas?"sin ventas en este período":`${fmtInt(g.u)} unid. · vendió ${fmtM(g.rev)}${g.ml&&g.tn?" · tienda y ML":g.ml?" · Mercado Libre":""}`}</span>
+                              <span style={{display:"block",fontSize:12.5,fontWeight:600,color:T.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={g.nombre}>{sc.id==="ml"?g.nombre.replace(PROD_ML,""):g.nombre}</span>
+                              <span style={{display:"block",fontSize:11,color:T.textSm}}>{g.sinVentas?"sin ventas en este período":`${fmtInt(g.u)} unid. · vendió ${fmtM(g.rev)}${adsSolo&&g.ads>0?` · pauta ${fmtM(g.ads)}`:""}${!adsSolo&&g.ml?" · Mercado Libre":""}`}</span>
                             </span>
                             {!g.sinVentas && <span style={{fontSize:12,fontWeight:700,fontVariantNumeric:"tabular-nums",color:g.pn>0?T.green:g.pn<0?T.red:T.textMd,flexShrink:0}}>{fmtM(g.pn)}</span>}
                           </label>
                         ); })}
+                        </React.Fragment>))}
                       </div>
                       <div style={{display:"flex",gap:8,alignItems:"center",marginTop:12,paddingTop:12,borderTop:`1px solid ${T.borderL||T.border}`}}>
                         <Btn T={T} variant="ghost" size="sm" onClick={()=>setProdFiltro({modo:prodFiltro.modo, sel:[]})}>Todos los productos</Btn>
@@ -47332,8 +47350,9 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
             const esMlS = s => /^(Mercado Libre|ML)/i.test(String(s.canal||""));
             const salesC = canalVista==="global" ? salesAll : salesAll.filter(s=>canalVista==="ml"?esMlS(s):!esMlS(s));
             const selSet = new Set(prodFiltro.sel);
-            const baseN = n => String(n||"").split(" · ")[0];
-            const ventaEntra = s => { const its=(s.items||[]); if(!its.length) return sacar; return sacar ? its.some(it=>!selSet.has(baseN(it.n))) : its.some(it=>selSet.has(baseN(it.n))); };
+            const prodDeNombre = {}; for(const p of byProduct) prodDeNombre[(p.canal==="ml"?"ml|":"tn|")+p.nombre]=prodBase(p);
+            const baseN = (n,s) => { const ml=esMlS(s); return prodDeNombre[(ml?"ml|":"tn|")+n] || String(n||"").split(" · ")[0]+(ml?PROD_ML:""); };
+            const ventaEntra = s => { const its=(s.items||[]); if(!its.length) return sacar; return sacar ? its.some(it=>!selSet.has(baseN(it.n,s))) : its.some(it=>selSet.has(baseN(it.n,s))); };
             const salesOk = salesAll.length>0 && salesAll.length<600;
             const ords = salesOk ? salesC.filter(ventaEntra).length : (sacar ? Math.max(0,(base.orders||0) - sum(grupo,p=>p.orders)) : sum(grupo,p=>p.orders));
             const revTodas = canalVista==="global" ? (tot.revenue||0) : (base.revenue||0);
@@ -47352,7 +47371,7 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
             const CARDS = [
               {label:"Profit",      val:fmtM(prof), c:prof, hero:true, accent:prof>=0?MC.green:MC.red, valColor:prof>=0?MC.green:MC.red, hint:prof>=0?"Lo que te dejaron después de la pauta":"Te hicieron perder después de la pauta", spk:fRows.map(r=>r.Profit), zero:true},
               {label:"Revenue",     val:fmtM(rev),  c:rev, hero:true, hint:revTodas>0?`${fmtPct(rev/revTodas)} de lo que vendiste`:"Facturación", spk:fRows.map(r=>r.Revenue)},
-              {label:"Ad Spend",    val:fmtM(ads),  c:ads, hero:true, hint:rendData?.adsAtrib?.porAnuncio?"Sus anuncios + su parte de la pauta general":"Pauta repartida por facturación", spk:fRows.map(r=>r["Ad Spend"]), inv:true},
+              {label:"Ad Spend",    val:fmtM(ads),  c:ads, hero:true, hint:sacar?"La del Dashboard, sin los anuncios de lo que sacaste":adsSolo?(ads>0?"Solo de sus propios anuncios":"No tiene anuncios propios"):"Pauta repartida por facturación", spk:fRows.map(r=>r["Ad Spend"]), inv:true},
               {label:"Net Revenue", val:fmtM(net),  c:net, hero:true, hint:"Todo descontado, antes de pauta", spk:fRows.map(r=>r["Net Revenue"])},
               {label:"Unidades",    val:fmtInt(units), c:units, hint:`${fmtInt(ords)} venta${ords!==1?"s":""}`},
               {label:"ROAS",        val:ads>0?fmtX(roas):"—", c:roas, hint:`meta ≥ ${metas.roas}x`, bad:ads>0&&roas<metas.roas},
@@ -47372,7 +47391,7 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
               <div style={{fontSize:11.5,color:T.textSm,marginBottom:12,lineHeight:1.5}}>
                 {sacar
                   ? <>Son los números del Dashboard{canalVista!=="global"?" de este canal":""} sin lo que vendieron y costaron {nombres.join(", ")} (incluida su pauta). Los costos fijos quedan, porque los pagás igual. Sin sacarlos, el profit es {fmtM(profTodas)}.</>
-                  : <>Lo que vendieron estos productos menos su costo, comisiones, impuestos, envío y su pauta. Los costos fijos no son de un producto y no entran acá.</>}
+                  : <>Lo que vendieron estos productos menos su costo, comisiones, impuestos, envío y la pauta de sus propios anuncios. Los costos fijos{adsGenFilas.length?` y la pauta que no es de un producto (${fmtM(adsGenFilas.reduce((t,x)=>t+x.v,0))})`:""} no entran acá.</>}
               </div>
               {renderCards(CARDS, "cardsOrderProd")}
               <RendChart T={T} rows={fRows} cv={cv} fmtM={fmtM} fmtDate={fmtDate}/>
@@ -47389,7 +47408,7 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
             const perdida = lista.filter(p=>((p.profitNeto!=null?p.profitNeto:p.profit)||0)<0 && !p.sinCogs);
             // CSV largo: una fila por producto y día (para analizar afuera)
             const exportProdDiarioCsv = () => {
-              const head = ["Producto","Canal","Fecha","Unidades","Órdenes","Revenue","COGS","Comisiones","Impuestos","Envío","Ad Spend (prorrateado)","Profit neto","CPA","Margen %"].join(";");
+              const head = ["Producto","Canal","Fecha","Unidades","Órdenes","Revenue","COGS","Comisiones","Impuestos","Envío","Ad Spend","Profit neto","CPA","Margen %"].join(";");
               const filas = [];
               for (const p of lista) for (const [f,d] of Object.entries(p.dias||{}).sort((a,b)=>a[0]<b[0]?-1:1)) {
                 filas.push([`"${String(p.nombre).replace(/"/g,'""')}"`,p.canal==="ml"?"Mercado Libre":"Tienda",f,d.u,d.o,Math.round(d.rev),Math.round(d.cogs),Math.round(d.com),Math.round(d.imp),Math.round(d.env),Math.round(d.ads||0),Math.round(d.prof||0),d.o>0?Math.round((d.ads||0)/d.o):0,d.rev>0?((d.prof||0)/d.rev*100).toFixed(1):"0"].join(";"));
@@ -47409,12 +47428,13 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                 <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:vis.productos!==false?12:0,flexWrap:"wrap"}}>
                   <span style={{width:8,height:8,borderRadius:"50%",background:T.orange,flexShrink:0}}/>
                   <span style={{fontSize:15,fontWeight:800,color:T.text,letterSpacing:-0.3}}>Rentabilidad por producto</span>
-                  <span style={{fontSize:11,fontWeight:600,color:T.textSm}}>· tocá un producto para ver su día a día · {rendData?.adsAtrib?.porAnuncio?"Ad Spend de Meta por anuncio: cada uno va al producto de su link o de su campaña; el resto se reparte entre los productos sin anuncios propios":"Ad Spend repartido por facturación de cada día"}</span>
+                  <span style={{fontSize:11,fontWeight:600,color:T.textSm}}>· tocá un producto para ver su día a día · {adsSolo?"cada uno lleva solo la pauta de sus propios anuncios":"Ad Spend repartido por facturación de cada día"}</span>
                   {perdida.length>0 && <DSBadge T={T} color={T.red} size="sm">{perdida.length} a pérdida</DSBadge>}
-                  {rendData?.adsAtrib?.porAnuncio&&((rendData.adsAtrib.sinVentas||[]).length>0||(rendData.adsAtrib.sinAsignar||[]).length>0)&&(
-                    <div style={{flexBasis:"100%",fontSize:11,color:T.textSm,lineHeight:1.5}}>
-                      {(rendData.adsAtrib.sinVentas||[]).map(x=><div key={x.pid}>{x.nombre}: {fmtM(x.adSpend)} de pauta y sin ventas en el período.</div>)}
-                      {(rendData.adsAtrib.sinAsignar||[]).length>0&&<div title={rendData.adsAtrib.sinAsignar.map(c=>`${c.campana}: ${fmtM(c.monto)}`).join("\n")}>Repartido entre los productos sin anuncios propios ({fmtM(rendData.adsAtrib.repartido||0)}): campañas cuyo link no es de un producto y cuyo nombre no nombra uno, como {rendData.adsAtrib.sinAsignar.slice(0,3).map(c=>c.campana).join(", ")}.</div>}
+                  {adsGenFilas.length>0&&(
+                    <div style={{flexBasis:"100%",fontSize:11.5,color:T.textSm,lineHeight:1.6}}>
+                      <b style={{color:T.textMd,fontWeight:700}}>Pauta que no es de un producto:</b> {adsGenFilas.map(x=>`${x.l} ${fmtM(x.v)}`).join(" · ")}. Está descontada en el profit del Dashboard, pero no se le carga a ningún producto.
+                      {(adsGen.meta||0)>0.5&&canalVista!=="ml"&&(adsAt.sinAsignar||[]).length>0&&<> En Meta son anuncios sin un link que Growith pueda leer y cuya campaña no nombra un producto, como {adsAt.sinAsignar.slice(0,3).map(c=>`${c.campana} (${fmtM(c.monto)})`).join(", ")}. Si ponés el nombre del producto en la campaña, se suma solo.</>}
+                      {(adsGen.meta||0)>0.5&&canalVista!=="ml"&&adsAt.error&&<> No se pudo leer el gasto de Meta anuncio por anuncio, por eso va todo acá.</>}
                     </div>
                   )}
                   <span style={{marginLeft:"auto",display:"inline-flex",gap:6,alignItems:"center",flexWrap:"wrap"}}>
@@ -47447,7 +47467,9 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                           ))}</tr>
                         </thead>
                         <tbody>
-                          {lista.map(p=>{
+                          {(adsSolo?PROD_SECS.map(x=>({...x,items:lista.filter(p=>prodSec(p)===x.id)})).filter(x=>x.items.length):[{id:"todos",items:lista}]).map(sc=>(<React.Fragment key={sc.id}>
+                          {sc.l&&<tr><td colSpan={11} style={{padding:"9px 12px",background:T.surface||T.bg,borderBottom:`1px solid ${T.borderL}`,fontSize:11.5,color:T.textSm}}><b style={{color:T.text,fontWeight:700}}>{sc.l}</b> · {sc.d}</td></tr>}
+                          {sc.items.map(p=>{
                             const abierto=prodOpen===p.key;
                             const pn=(p.profitNeto!=null?p.profitNeto:p.profit)||0;
                             const dias=Object.entries(p.dias||{}).sort((a,b)=>a[0]<b[0]?-1:1);
@@ -47464,9 +47486,9 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.blue}}>{fmtM(p.revenue)}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.red}}>{fmtM(p.cogs)}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.textMd}} title="Comisiones + impuestos + envío">{fmtM((p.comisiones||0)+(p.impuestos||0)+(p.envio||0))}</td>
-                              <td title={p.adsDirecto>0||p.adsRepartido>0?`De sus anuncios: ${fmtM(p.adsDirecto||0)} · Repartido de anuncios generales: ${fmtM(p.adsRepartido||0)}`:undefined} style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.orange}}>{p.adSpend!=null?fmtM(p.adSpend):"—"}{p.adsDirecto>0&&<div style={{fontSize:10,color:T.textSm,fontWeight:500}}>{p.adsRepartido>0.5?`${fmtM(p.adsDirecto)} propio`:"de sus anuncios"}</div>}</td>
+                              <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:p.adSpend>0?T.orange:T.textSm}}>{p.adSpend>0?fmtM(p.adSpend):adsSolo&&p.canal!=="ml"?"sin pauta":"—"}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",fontWeight:700,color:pn>0?T.green:pn<0?T.red:T.textMd}}>{fmtM(pn)}</td>
-                              <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.textMd}}>{p.cpa!=null&&p.orders>0?fmtM(p.cpa):"—"}</td>
+                              <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:T.textMd}}>{p.cpa>0&&p.orders>0?fmtM(p.cpa):"—"}</td>
                               <td style={{padding:"8px 12px",textAlign:"right",fontVariantNumeric:"tabular-nums",color:(p.revenue>0?pn/p.revenue:0)>=0.1?T.green:(p.revenue>0?pn/p.revenue:0)>=0?T.yellow:T.red}}>{fmtPct(p.revenue>0?pn/p.revenue:0)}</td>
                             </tr>
                             {abierto&&(
@@ -47502,6 +47524,7 @@ function AppRendimiento({T, user, onHome, tab, setTab}) {
                             )}
                             </React.Fragment>);
                           })}
+                          </React.Fragment>))}
                         </tbody>
                       </table>
                     </div>

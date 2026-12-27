@@ -116,6 +116,7 @@ function linksDeCreativo(c) {
   const u = new Set(); const add = x => { if (x && typeof x === "string" && /^https?:/i.test(x)) u.add(x); };
   if (!c) return [];
   add(c.link_url); add(c.object_url); add(c.template_url);
+  add(c.call_to_action?.value?.link); // publicación de Instagram ya existente usada como anuncio
   const os = c.object_story_spec || {};
   const ld = os.link_data || {}; add(ld.link); add(ld.call_to_action?.value?.link); (ld.child_attachments || []).forEach(ch => { add(ch.link); add(ch.call_to_action?.value?.link); });
   add(os.video_data?.call_to_action?.value?.link); add(os.template_data?.link); add(os.photo_data?.url);
@@ -123,40 +124,70 @@ function linksDeCreativo(c) {
   return [...u].slice(0, 12);
 }
 async function metaDestinos(token, ids, cache) {
-  const faltan = ids.filter(id => !(cache[id] && Date.now() - (cache[id].ts || 0) < 7 * 86400000));
+  // v:2 = leído también con el botón del creativo (publicaciones de Instagram); los vacíos viejos se vuelven a pedir.
+  const faltan = ids.filter(id => { const c = cache[id]; return !(c && (c.v === 2 || (c.u || []).length) && Date.now() - (c.ts || 0) < 7 * 86400000); });
   let cambio = false;
+  const base = "object_story_spec,asset_feed_spec,link_url,object_url,template_url";
+  let campos = base + ",call_to_action";
   for (let i = 0; i < faltan.length && i < 400; i += 50) {
     const lote = faltan.slice(i, i + 50);
     try {
-      const j = await metaGet("", { ids: lote.join(","), fields: "creative{object_story_spec,asset_feed_spec,link_url,object_url,template_url}" }, token);
-      for (const id of lote) { cache[id] = { u: linksDeCreativo(j?.[id]?.creative), ts: Date.now() }; cambio = true; }
+      let j;
+      try { j = await metaGet("", { ids: lote.join(","), fields: `creative{${campos}}` }, token); }
+      catch (e) { if (campos === base) throw e; campos = base; j = await metaGet("", { ids: lote.join(","), fields: `creative{${campos}}` }, token); }
+      for (const id of lote) { cache[id] = { u: linksDeCreativo(j?.[id]?.creative), ts: Date.now(), v: 2 }; cambio = true; }
     } catch (e) { console.warn("[meta destinos]", e?.message || e); break; }
   }
   return cambio;
 }
-// Regla pura de asignación (tests: scripts/ads_producto_test.cjs).
-// productos: [{pid, handle, nombre}] · ad: {urls, camp, set, ad} → pid | null
+// Reglas puras de asignación (tests: scripts/ads_producto_test.cjs).
+// productos: [{pid, handle, nombre}] · ads: [{id, urls, camp, set, ad}] → {id: {pid, por}}
+// Lo que no se puede asignar con fundamento NO va a ningún producto (27/dic/2026).
 const nrmTxt = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const slugDe = t => nrmTxt(t).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-export function asignarAnuncio(ad, productos) {
+export function asignarAnuncios(ads, productos) {
+  const res = {};
+  const palabrasDe = x => [...new Set(nrmTxt(x.nombre).split(/[^a-z0-9]+/).filter(w => w.length >= 4))];
+  const cuentaDe = lista => { const c = {}; lista.forEach(x => palabrasDe(x).forEach(w => { c[w] = (c[w] || 0) + 1; })); return c; };
+  const unico = set => (set && set.size === 1 ? [...set][0] : null);
   // 1) Link a la página de un producto: /productos/<handle> (Tienda Nube) o /products/<handle> (Shopify).
-  for (const url of (ad.urls || [])) {
-    let path = ""; try { path = decodeURIComponent(new URL(url).pathname); } catch (_) { continue; }
-    const m = path.match(/\/(?:productos?|products?)\/([^/?#]+)/i);
-    if (!m) continue;
-    const h = slugDe(m[1]);
-    const p = productos.find(x => (x.handle && slugDe(x.handle) === h) || slugDe(x.nombre) === h);
-    if (p) return { pid: p.pid, por: "link" };
+  const porLink = ad => {
+    for (const url of (ad.urls || [])) {
+      let path = ""; try { path = decodeURIComponent(new URL(url).pathname); } catch (_) { continue; }
+      const m = path.match(/\/(?:productos?|products?)\/([^/?#]+)/i);
+      if (!m) continue;
+      const h = slugDe(m[1]);
+      const p = productos.find(x => x.handle && slugDe(x.handle) === h) || productos.find(x => slugDe(x.nombre) === h);
+      if (p) return p.pid;
+    }
+    return null;
+  };
+  const deSet = {}, deCamp = {}, pautados = new Set();
+  for (const ad of ads) {
+    const pid = porLink(ad); if (!pid) continue;
+    res[ad.id] = { pid, por: "link" }; pautados.add(pid);
+    (deSet[ad.camp + "|" + ad.set] = deSet[ad.camp + "|" + ad.set] || new Set()).add(pid);
+    (deCamp[ad.camp] = deCamp[ad.camp] || new Set()).add(pid);
   }
-  // 2) El nombre de la campaña / conjunto / anuncio nombra UN solo producto
-  //    (una palabra de su nombre que no está en ningún otro producto, 4+ letras).
-  const txt = " " + nrmTxt([ad.camp, ad.set, ad.ad].join(" ")).replace(/[^a-z0-9]+/g, " ") + " ";
-  const palabras = productos.map(x => new Set(nrmTxt(x.nombre).split(/[^a-z0-9]+/).filter(w => w.length >= 4)));
-  const cuenta = {}; palabras.forEach(set => set.forEach(w => { cuenta[w] = (cuenta[w] || 0) + 1; }));
-  const hits = new Set();
-  productos.forEach((x, i) => { for (const w of palabras[i]) if (cuenta[w] === 1 && txt.includes(" " + w + " ")) { hits.add(x.pid); break; } });
-  if (hits.size === 1) return { pid: [...hits][0], por: "nombre" };
-  return null;
+  const conPauta = productos.filter(x => pautados.has(x.pid));
+  const cPauta = cuentaDe(conPauta), cTodos = cuentaDe(productos);
+  // Palabras de la marca (están en casi todos los productos): no identifican a ninguno.
+  const comun = w => productos.length >= 4 && cTodos[w] > productos.length * 0.6;
+  for (const ad of ads) {
+    if (res[ad.id]) continue;
+    // 2) Los otros anuncios de su conjunto (o de su campaña) llevan todos al mismo producto.
+    let pid = unico(deSet[ad.camp + "|" + ad.set]) || unico(deCamp[ad.camp]);
+    if (pid) { res[ad.id] = { pid, por: "campana" }; continue; }
+    const txt = " " + nrmTxt([ad.camp, ad.set, ad.ad].join(" ")).replace(/[^a-z0-9]+/g, " ") + " ";
+    const esta = w => txt.includes(" " + w + " ");
+    // 3) El nombre nombra UN solo producto de los que ya tienen anuncios con link.
+    pid = unico(new Set(conPauta.filter(x => palabrasDe(x).some(w => cPauta[w] === 1 && !comun(w) && esta(w))).map(x => x.pid)));
+    // 4) Si no, UN solo producto de la tienda. Habiendo otros anuncios con link, se piden TODAS las palabras que lo distinguen
+    //    ("dormir" en una campaña no alcanza para adjudicársela a un "Kit Dormir Mejor").
+    if (!pid) pid = unico(new Set(productos.filter(x => { const ws = palabrasDe(x).filter(w => cTodos[w] === 1); return ws.length > 0 && (conPauta.length ? ws.every(esta) : ws.some(esta)); }).map(x => x.pid)));
+    if (pid) res[ad.id] = { pid, por: "nombre" };
+  }
+  return res;
 }
 
 // ── Cotización histórica del dólar, día por día ─────────────────────────
@@ -837,7 +868,8 @@ export default async function handler(req, res) {
         // 20/nov/2026: gasto de Meta por cuenta publicitaria en el desglose
         "metacta:1",
         // 16/dic/2026: pauta de Meta por producto asignada anuncio por anuncio (link / nombre de campaña)
-        "adsp:1",
+        // 27/dic/2026: lo que no es de un producto queda aparte (no se reparte)
+        "adsp:2",
         // 3/nov/2026: Shopify reparte la venta por lo cobrado en cada línea (2x1 de un producto)
         ...(stores.some(s => s.type === "shopify") ? ["lpv:1"] : []),
         // 26/oct/2026: el fulfillment propio ya no se suma a las ventas de ML Full (solo invalida a quien lo usa)
@@ -1392,6 +1424,23 @@ export default async function handler(req, res) {
       // Resolver de key CANÓNICA por catálogo: mapea el item de una orden a la key
       // actual de su variante por variant_id (estable ante rename/cambio de SKU) y,
       // si no, por SKU. Así ventas viejas y nuevas de la misma variante se unifican.
+      // Producto REAL de cada item (por variant_id). Un mismo SKU puede estar en dos
+      // productos (anteojo suelto y kit): ahí la fila por producto lleva el pid en la
+      // key, si no el kit y el anteojo se mezclaban en una sola fila con un solo nombre.
+      const _catCache = new WeakMap();
+      const catalogoDe = (raw) => {
+        if (!raw) return { byVid: {}, porSku: {}, compartido: () => false };
+        if (_catCache.has(raw)) return _catCache.get(raw);
+        const byVid = {}, porSku = {}, skuPids = {};
+        for (const p of (raw.products||[])) for (const v of (p.variants||[])) {
+          const pid = String(p.id), e = { pid, p, v };
+          if (!byVid[String(v.id)]) byVid[String(v.id)] = e;
+          if (v.sku) { if (!porSku[v.sku]) porSku[v.sku] = e; (skuPids[v.sku] = skuPids[v.sku] || new Set()).add(pid); }
+        }
+        const c = { byVid, porSku, compartido: sku => (skuPids[sku]?.size || 0) > 1 };
+        _catCache.set(raw, c);
+        return c;
+      };
       const makeKeyResolver = (raw) => {
         const byVid = {}, bySku = {};
         for (const p of (raw?.products||[])) for (const v of (p.variants||[])) {
@@ -2495,7 +2544,8 @@ export default async function handler(req, res) {
         const rk = makeKeyResolver(raw);
         const idx = costIndexOf(raw);
         const cogsDe = o => (o.items||[]).reduce((s,it)=>s+cogsCosto(costEntryOf(idx, it), priceByKey[rk(it)], String(o.fecha||"").slice(0,10))*(it.qty||0),0);
-        const itemsDe = items => (items||[]).map(it=>{ const k=rk(it); return { n: nameByKeyGlobal[k]||it.n||k, q: it.qty||0 }; });
+        const cat = catalogoDe(raw);
+        const itemsDe = items => (items||[]).map(it=>{ const k=rk(it); const e = it.vid!=null ? cat.byVid[String(it.vid)] : null; return { n: (e && cat.compartido(k) ? prodLabel(e.p, e.v) : null)||nameByKeyGlobal[k]||it.n||k, q: it.qty||0 }; });
         for (const o of (raw?.orders_detail||[])) {
           const rev=parseFloat(o.revenue)||0, cogs=cogsDe(o), imp=rev*impFor(o.pay);
           const env = ((envioModoTienda==="orden") ? (parseFloat(o.envioCosto)||0) : envioProm) + fulfillFee;
@@ -2536,34 +2586,45 @@ export default async function handler(req, res) {
       // items de la orden por peso precio×cantidad; el COGS es directo por item.
       // NO incluye Ad Spend (es a nivel cuenta): es margen de contribución.
       function buildByProduct(raw) {
-        const nameByKey = {}, priceByKey = {}, baseByKey = {};
+        const nameByKey = {}, priceByKey = {}, baseByKey = {}, pidByKey = {};
         for (const p of (raw?.products||[])) for (const v of (p.variants||[])) {
           const k = v.sku || String(v.id);
           if (nameByKey[k]==null) nameByKey[k] = prodLabel(p, v);
           if (priceByKey[k]==null) priceByKey[k] = parseFloat(v.price)||0;
           if (baseByKey[k]==null) baseByKey[k] = p.nombre || null;
+          if (pidByKey[k]==null) pidByKey[k] = String(p.id);
         }
         for (const m of (raw?.ml_data?.ml_products||[])) { if (nameByKey["ml:"+m.id]==null) nameByKey["ml:"+m.id] = m.nombre || ("ML "+m.id); if (baseByKey["ml:"+m.id]==null) baseByKey["ml:"+m.id] = m.nombre || null; }
         // Canonicaliza cada item a la key actual de su variante (por variant_id
         // estable, luego SKU) para que rename/cambio de SKU no parta el recuento.
         const rk = makeKeyResolver(raw);
         const idx = costIndexOf(raw);
+        const cat = catalogoDe(raw);
         const agg = {};
         // fallbackName = nombre embebido en la orden (it.n): se usa solo si la
         // variante ya no está en el catálogo, así nunca mostramos el id pelado.
-        const slot = (key, canal, fallbackName) => agg[key] || (agg[key] = { key, nombre:nameByKey[key]||fallbackName||key, prod:baseByKey[key]||nameByKey[key]||fallbackName||key, canal, units:0, orders:0, revenue:0, cogs:0, impuestos:0, comisiones:0, envio:0, sinCogs:false, dias:{} });
+        // Variante que ya no está en el catálogo (se borró o se rehízo): se junta con su
+        // producto por nombre ("Anteojos X (Rojo, Negro)" → "Anteojos X"), no queda suelta.
+        const prodPorNombre = n => { const t = String(n||"").trim().toLowerCase(); let mejor = null; if (t) for (const p of (raw?.products||[])) { const b = String(p.nombre||"").trim().toLowerCase(); if (b && (t === b || (t.startsWith(b) && /^\s*[(·\-\/,]/.test(t.slice(b.length)))) && (!mejor || b.length > mejor.nombre.trim().length)) mejor = p; } return mejor; };
+        const slot = (key, canal, fallbackName) => { if (!agg[key] && canal === "tienda" && !baseByKey[key]) { const p = prodPorNombre(fallbackName); if (p) { baseByKey[key] = p.nombre; pidByKey[key] = String(p.id); } } return agg[key] || (agg[key] = { key, pid:pidByKey[key]||null, nombre:nameByKey[key]||fallbackName||key, prod:baseByKey[key]||nameByKey[key]||fallbackName||key, canal, units:0, orders:0, revenue:0, cogs:0, impuestos:0, comisiones:0, envio:0, sinCogs:false, dias:{} }); };
         const repartir = (o, items, imp, comis, env, canal, mlKey) => {
           const rev = parseFloat(o.revenue)||0;
           const f = String(o.fecha||"").slice(0,10);
           // Peso de cada línea: lo cobrado por la línea (pv, Shopify: con sus descuentos) si TODAS lo traen;
           // si no, precio de lista × cantidad como antes.
           const conPv = (items||[]).length>0 && (items||[]).every(it=>Number.isFinite(Number(it.pv)));
-          const its = (items||[]).map(it=>{ const k=rk(it); return { ...it, k, w: conPv ? Number(it.pv) : (priceByKey[k]||0)*(it.qty||0) }; });
+          const its = (items||[]).map(it=>{
+            const k = rk(it), e = canal==="tienda" && it.vid!=null ? cat.byVid[String(it.vid)] : null;
+            let fila = k;
+            if (e && cat.compartido(k)) { fila = k + "@" + e.pid; if (nameByKey[fila]==null) { nameByKey[fila] = prodLabel(e.p, e.v); baseByKey[fila] = e.p.nombre || null; pidByKey[fila] = e.pid; } }
+            const precio = e ? (parseFloat(e.v.price)||0) : (priceByKey[k]||0);
+            return { ...it, k, fila, w: conPv ? Number(it.pv) : precio*(it.qty||0) };
+          });
           let wSum = its.reduce((s,it)=>s+it.w,0);
           if (wSum<=0) { its.forEach(it=>it.w=it.qty||0); wSum = its.reduce((s,it)=>s+it.w,0)||1; }
           for (const it of its) {
             const sh = it.w/wSum;
-            const a = slot(it.k, canal, it.n);
+            const a = slot(it.fila, canal, it.n);
             const entry = costEntryOf(idx, it);
             const cg = cogsCosto(entry, priceByKey[it.k], f)*(it.qty||0);
             a.units += it.qty||0; a.orders += 1;
@@ -2595,81 +2656,80 @@ export default async function handler(req, res) {
         }).sort((x,y)=>y.revenue-x.revenue).slice(0, 200);
       }
       const byProduct = buildByProduct(curr.raw);
-      // Ad Spend por producto: NO hay atribución real de pauta por producto en
-      // el motor (Meta llega a nivel cuenta). Se prorratea el gasto de CADA día
-      // según la participación del producto en la facturación de ese día —
-      // etiquetado como prorrateo en el front. Da profit neto y CPA por
-      // producto y por día; la serie diaria se manda solo para los 60 primeros.
-      // 16/dic/2026: el gasto de Meta se asigna primero ANUNCIO POR ANUNCIO al producto
-      // al que lleva su link (o al que nombra la campaña) — Soluna: un producto nuevo
-      // con $140 de pauta mostraba $634.000 porque se llevaba parte de la pauta de los
-      // anteojos. Lo que no se puede asignar (home, catálogo, colecciones, posts sin
-      // link) se reparte como antes, pero SOLO entre los productos sin anuncios propios.
+      // Ad Spend por producto (27/dic/2026): un producto lleva SOLO la pauta de sus
+      // anuncios de Meta (asignarAnuncios). Lo que no es de un producto (posts sin
+      // link cuya campaña no nombra ninguno, Google, TikTok, Mercado Ads, gastos
+      // extra) NO se reparte: va aparte en adsAtrib.general. Antes se repartía por
+      // facturación y los kits y las publicaciones de Mercado Libre aparecían con
+      // pauta (y pérdida) que no era de ellos. Única excepción: la tienda demo, que
+      // no tiene anuncios reales y reparte la de cada canal entre SUS productos.
       let adsAtrib = null;
       {
-        const adsDia = {}; for (const r of rows) if (r.Fecha) adsDia[r.Fecha] = Number(r["Ad Spend"])||0;
-        // Producto de la tienda (pid) de cada fila de byProduct (key = sku o variant id).
-        const pidDeKey = {}, prods = [];
-        for (const p of (curr.raw?.products||[])) { prods.push({ pid: String(p.id), handle: p.handle || null, nombre: p.nombre || "" }); for (const v of (p.variants||[])) { pidDeKey[v.sku || String(v.id)] = String(p.id); pidDeKey[String(v.id)] = String(p.id); } }
+        const prods = (curr.raw?.products||[]).map(p => ({ pid: String(p.id), handle: p.handle || null, nombre: p.nombre || "" }));
         const directoDia = {}; // pid -> {fecha: ars}
         const directoTot = {}, sinAsignar = {};
         let directo = 0;
-        if (!demoMode && metaAdsOk && metaAdsCurr.length && prods.length) {
+        const porAnuncio = !demoMode && metaAdsOk && metaAdsCurr.length > 0 && prods.length > 0;
+        if (porAnuncio) {
           let destCache = {};
           const destRef = db.collection("users").doc(uid).collection("margenes_meta").doc("meta_ad_dest");
           try { const sn = await destRef.get(); if (sn.exists) destCache = JSON.parse(sn.data().j || "{}") || {}; } catch (_) {}
           const ids = [...new Set(metaAdsCurr.map(r => r.id))];
           const tok = metaAccounts[0]?.access_token;
           if (tok && !sinTiempo()) { const cambio = await metaDestinos(tok, ids, destCache); if (cambio) { const vivos = new Set(ids); const ent = Object.entries(destCache); const guardar = ent.length > 3000 ? Object.fromEntries(ent.filter(([k]) => vivos.has(k))) : destCache; try { await destRef.set({ j: JSON.stringify(guardar), at: Date.now() }); } catch (_) {} } }
-          const memo = {};
+          const adsUnicos = {}; for (const r of metaAdsCurr) adsUnicos[r.id] = { id: r.id, urls: destCache[r.id]?.u || [], camp: r.camp, set: r.set, ad: r.ad };
+          const asigs = asignarAnuncios(Object.values(adsUnicos), prods);
           for (const r of metaAdsCurr) {
-            const k = r.id + "|" + r.camp + "|" + r.set;
-            const asig = memo[k] !== undefined ? memo[k] : (memo[k] = asignarAnuncio({ urls: destCache[r.id]?.u || [], camp: r.camp, set: r.set, ad: r.ad }, prods));
-            if (asig) { const m = directoDia[asig.pid] || (directoDia[asig.pid] = {}); m[r.f] = (m[r.f]||0) + r.ars; directoTot[asig.pid] = (directoTot[asig.pid]||0) + r.ars; directo += r.ars; }
+            const pid = asigs[r.id]?.pid;
+            if (pid) { const m = directoDia[pid] || (directoDia[pid] = {}); m[r.f] = (m[r.f]||0) + r.ars; directoTot[pid] = (directoTot[pid]||0) + r.ars; directo += r.ars; }
             else { const c = r.camp || "(sin nombre)"; sinAsignar[c] = (sinAsignar[c]||0) + r.ars; }
           }
         }
-        // Gasto directo por día de cada pid, repartido entre SUS variantes por facturación del día
-        // (si el producto no vendió ese día, a la variante con más facturación del período).
-        const filasDe = {}; byProduct.forEach(p => { const pid = pidDeKey[p.key]; if (pid) (filasDe[pid] = filasDe[pid] || []).push(p); });
-        const conPropios = new Set(Object.keys(directoTot));
-        const sinFila = [];
+        // Gasto por día de cada producto, repartido entre SUS variantes por facturación del día
+        // (si no vendió ese día, a la variante con más facturación del período).
+        const filasDe = {}; byProduct.forEach(p => { if (p.pid && p.canal === "tienda") (filasDe[p.pid] = filasDe[p.pid] || []).push(p); });
         for (const [pid, porDia] of Object.entries(directoDia)) {
-          const filas = filasDe[pid];
-          if (!filas || !filas.length) { const pr = prods.find(x => x.pid === pid); sinFila.push({ pid, nombre: pr?.nombre || pid, adSpend: +(directoTot[pid]||0).toFixed(2) }); continue; }
+          let filas = filasDe[pid];
+          if (!filas) { // con anuncios y sin ventas en el período: fila propia, así se ve lo que gastó
+            const nombre = prods.find(x => x.pid === pid)?.nombre || pid;
+            const fila = { key: "ads:" + pid, pid, nombre, prod: nombre, canal: "tienda", units: 0, orders: 0, revenue: 0, cogs: 0, impuestos: 0, comisiones: 0, envio: 0, profit: 0, margin: 0, sinCogs: false, dias: {} };
+            byProduct.push(fila); filas = [fila];
+          }
           for (const [f, monto] of Object.entries(porDia)) {
             const revF = filas.reduce((t, p) => t + (p.dias?.[f]?.rev || 0), 0);
-            filas.forEach((p, j) => { const sh = revF > 0 ? (p.dias?.[f]?.rev || 0) / revF : (j === 0 ? 1 : 0); if (!sh) return; p._adsDir = (p._adsDir || {}); p._adsDir[f] = (p._adsDir[f]||0) + monto * sh; });
+            filas.forEach((p, j) => { const sh = revF > 0 ? (p.dias?.[f]?.rev || 0) / revF : (j === 0 ? 1 : 0); if (!sh) return; p._ads = (p._ads || {}); p._ads[f] = (p._ads[f]||0) + monto * sh; });
           }
         }
-        // Lo que queda de cada día se reparte por facturación entre los productos SIN anuncios propios.
-        const directoPorDia = {}; for (const porDia of Object.values(directoDia)) for (const [f, m] of Object.entries(porDia)) directoPorDia[f] = (directoPorDia[f]||0) + m;
-        const esPropio = p => conPropios.has(pidDeKey[p.key]);
-        const revDia = {}; for (const p of byProduct) if (!esPropio(p)) for (const [f,d] of Object.entries(p.dias||{})) revDia[f] = (revDia[f]||0) + d.rev;
-        let repartido = 0;
-        byProduct.forEach((p, i) => {
-          let ads = 0, dir = 0;
-          const fechas = new Set([...Object.keys(p.dias||{}), ...Object.keys(p._adsDir||{})]);
-          for (const f of fechas) {
+        if (demoMode) for (const [canalD, totalD] of [["ml", totals.adSpendMl||0], ["tienda", (totals.adSpend||0) - (totals.adSpendMl||0)]]) {
+          const filas = byProduct.filter(p => p.canal === canalD); const revC = filas.reduce((t, p) => t + p.revenue, 0);
+          if (!(totalD > 0) || !(revC > 0)) continue;
+          for (const p of filas) { p._ads = {}; for (const [f, d] of Object.entries(p.dias||{})) p._ads[f] = totalD * d.rev / revC; }
+        }
+        for (const p of byProduct) {
+          let ads = 0;
+          for (const f of new Set([...Object.keys(p.dias||{}), ...Object.keys(p._ads||{})])) {
             const d = p.dias[f] || (p.dias[f] = { u:0, o:0, rev:0, cogs:0, imp:0, com:0, env:0 });
-            const resto = Math.max(0, (adsDia[f]||0) - (directoPorDia[f]||0));
-            const rep = !esPropio(p) && revDia[f] > 0 ? resto * d.rev / revDia[f] : 0;
-            const di = p._adsDir?.[f] || 0;
-            const a = rep + di; ads += a; dir += di; repartido += rep;
+            const a = p._ads?.[f] || 0; ads += a;
             d.ads = +a.toFixed(2); d.prof = +(d.rev - d.cogs - d.imp - d.com - d.env - a).toFixed(2);
             d.rev = +d.rev.toFixed(2); d.cogs = +d.cogs.toFixed(2); d.imp = +d.imp.toFixed(2); d.com = +d.com.toFixed(2); d.env = +d.env.toFixed(2);
           }
-          delete p._adsDir;
-          p.adSpend = +ads.toFixed(2); p.adsDirecto = +dir.toFixed(2); p.adsRepartido = +(ads - dir).toFixed(2);
+          delete p._ads;
+          p.adSpend = +ads.toFixed(2); p.adsDirecto = p.adSpend; p.adsRepartido = 0; p.conPauta = ads > 0;
           p.profitNeto = +(p.profit - ads).toFixed(2); p.cpa = p.orders > 0 ? +(ads/p.orders).toFixed(2) : 0;
-          if (i >= 60) delete p.dias;
-        });
+        }
+        // Los que más mueven primero (lo que vendió o lo que gastó), así un producto con pauta
+        // y sin ventas no queda al fondo ni pierde su serie diaria.
+        byProduct.sort((a, b) => Math.max(b.revenue, b.adSpend) - Math.max(a.revenue, a.adSpend));
+        byProduct.forEach((p, i) => { if (i >= 60) delete p.dias; });
+        const pos = n => +Math.max(0, n || 0).toFixed(2);
         adsAtrib = {
-          porAnuncio: metaAdsOk && metaAdsCurr.length > 0,
+          v: 2, porAnuncio, demo: !!demoMode,
           error: metaAdsOk ? null : metaAdsErr,
-          directo: +directo.toFixed(2), repartido: +repartido.toFixed(2),
+          directo: +directo.toFixed(2), repartido: 0,
+          // Pauta que no es de un producto en particular.
+          general: demoMode ? null : { meta: pos((totals.adSpendMeta||0) - directo), google: pos(totals.adSpendGoogle), tiktok: pos(totals.adSpendTiktok), ml: pos(totals.adSpendMl), otros: pos(totals.adSpendExtra) },
           sinAsignar: Object.entries(sinAsignar).sort((a,b)=>b[1]-a[1]).slice(0, 8).map(([c, m]) => ({ campana: c, monto: +m.toFixed(2) })),
-          sinVentas: sinFila, // productos con anuncios propios y sin ventas en el período (su pauta no tiene fila)
+          sinVentas: [],
         };
       }
 
