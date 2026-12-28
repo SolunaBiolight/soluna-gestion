@@ -99,13 +99,21 @@ export async function fxPorUsd(tipo = "cripto") {
   if (!(_fx && Date.now() - _fxAt < 6 * 3600000)) {
     try { const j = await (await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(6000) })).json(); if (j?.rates) { _fx = { ...j.rates }; _fxAt = Date.now(); } } catch (_) {}
   }
+  // Dólar del día FIJO: se toma una sola vez a partir de las 07:00 ART y vale hasta las 07:00 del día siguiente
+  // (oficial/blue/bolsa = Banco Nación vía dolarapi; cripto = el más caro de compra/venta). Queda en Firestore fx_dia.
+  const dia = new Date(Date.now() - 3 * 3600000 - 7 * 3600000).toISOString().slice(0, 10);
   const ca = _fxArs[tipo];
-  if (!ca || Date.now() - ca.at > 30 * 60000) {
-    try { const c = await (await fetch(`https://dolarapi.com/v1/dolares/${tipo}`, { signal: AbortSignal.timeout(5000) })).json(); if (Number(c?.venta) > 0) _fxArs[tipo] = { venta: Number(c.venta), compra: Number(c.compra) || Number(c.venta), at: Date.now() }; } catch (_) {}
+  if (!ca || ca.dia !== dia) {
+    let ref = null; try { ref = getFirestore().collection("fx_dia").doc(`${dia}_${tipo}`); const g = await ref.get(); if (g.exists && Number(g.data().venta) > 0) _fxArs[tipo] = { ...g.data(), dia }; } catch (_) {}
+    if (_fxArs[tipo]?.dia !== dia) {
+      try { const c = await (await fetch(`https://dolarapi.com/v1/dolares/${tipo}`, { signal: AbortSignal.timeout(5000) })).json();
+        if (Number(c?.venta) > 0) { const v = tipo === "cripto" ? Math.max(Number(c.venta), Number(c.compra) || 0) : Number(c.venta); const x = { venta: v, compra: v, fuente: c.fechaActualizacion || null, at: Date.now() };
+          _fxArs[tipo] = { ...x, dia }; if (ref) await ref.create(x).catch(async () => { const g = await ref.get().catch(() => null); if (g?.exists) _fxArs[tipo] = { ...g.data(), dia }; }); } } catch (_) {}
+    }
   }
   const out = { ...(_fx || { USD: 1 }) };
   const a = _fxArs[tipo];
-  if (a) { out.ARS = a.venta; out._arsVista = tipo === "cripto" ? Math.min(a.compra, a.venta) : a.venta; out._arsCripto = tipo === "cripto"; out._arsTipo = tipo; }
+  if (a) { out.ARS = a.venta; out._arsVista = a.venta; out._arsCripto = tipo === "cripto"; out._arsTipo = tipo; out._arsDia = a.dia; }
   return out;
 }
 // Monedas que se pueden elegir en el Dashboard (cotización por 1 USD).
@@ -1695,7 +1703,7 @@ export default async function handler(req, res) {
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
       const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v19_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v20_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
