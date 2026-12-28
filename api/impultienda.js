@@ -1404,8 +1404,17 @@ async function botMetricas(req, res, db) {
     if (!cid) { sinUtm.n += n; sinUtm.fac += v.total; continue; }
     const c = camp(cid); c.n += n; c.fac += v.total; c.tiendas[v.tienda] = (c.tiendas[v.tienda] || 0) + 1;
     const hx = hk(Date.parse(v.at), cid); hx.n += n; hx.fac += v.total;
-    const sid = v.adsetId || (v.adId && ads.filas.find(f => f.a === v.adId)?.s) || null;
-    if (sid) { const s = set(c, sid); s.n += n; s.fac += v.total; if (v.adId) { const a = adOf(s, v.adId); a.n += n; a.fac += v.total; } }
+    // Sin ad_id en la UTM (utm_content con el NOMBRE del anuncio, p. ej. tiendas con quiz): se busca por nombre
+    // entre los anuncios de ESA campaña (nombre completo o primera palabra, si es única).
+    let adId = v.adId;
+    if (!adId && v.anuncio) {
+      const nv = norm(v.anuncio); const deC = [...new Map(ads.filas.filter(f => f.c === cid && f.a).map(f => [f.a, f])).values()];
+      let hit = deC.filter(f => norm(f.an) === nv);
+      if (hit.length !== 1) { const p1 = nv.split(" ")[0]; const h2 = p1 ? deC.filter(f => norm(f.an).split(" ")[0] === p1) : []; if (h2.length === 1) hit = h2; }
+      if (hit.length === 1) adId = hit[0].a;
+    }
+    const sid = v.adsetId || (adId && ads.filas.find(f => f.a === adId)?.s) || null;
+    if (sid) { const s = set(c, sid); s.n += n; s.fac += v.total; if (adId) { const a = adOf(s, adId); a.n += n; a.fac += v.total; } }
   }
   // Tienda de cada campaña: la del Dashboard (por anuncio/país) o la que más ventas tuvo.
   const tiendaDe = Object.fromEntries((ph.campanas || []).filter(c => c.id).map(c => [c.id, c.tienda]));
