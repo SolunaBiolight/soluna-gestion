@@ -1092,7 +1092,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       const com = (real != null ? real : usd * feePct / 100 + feeFijo) + usd * extraPct / 100;
       // Desglose de la comisión para la venta: lo que da la pasarela + los extras que suma el usuario.
       const baseCom = real != null ? real : usd * feePct / 100 + feeFijo;
-      let comDet = o.stripe?.fee != null ? (o.stripe.det || null) : o.whop?.fee != null ? (whop?.ajuste?.pct != null ? [{ tipo: "whop_pct", desc: `Impulpay: porcentaje (≈${whop.ajuste.pct.toFixed(1)}%)`, monto: usd * whop.ajuste.pct / 100 }, { tipo: "whop_fijo", desc: `Impulpay: fijo por venta (≈US$ ${whop.ajuste.fijo.toFixed(2)})`, monto: whop.ajuste.fijo }] : [{ tipo: "whop", desc: "Comisión de Impulpay (Whop + Impultienda)", monto: o.whop.fee }]) : o.mp?.fee != null ? (o.mp.det || null) : null;
+      let comDet = o.stripe?.fee != null ? (o.stripe.det || null) : o.whop?.fee != null ? [{ tipo: "whop", desc: `Comisión real de Impulpay en esta venta (${usd > 0 ? (o.whop.fee / usd * 100).toFixed(1) : "?"}%)`, monto: o.whop.fee }] : o.mp?.fee != null ? (o.mp.det || null) : null;
       if (!comDet) comDet = [{ tipo: "base", desc: real != null ? (o.mp?.fee != null ? "Comisión de Mercado Pago" : "Comisión") : `Comisión estimada (${feePct.toFixed(1)}%)`, monto: baseCom }];
       else { const sd = comDet.reduce((a, d) => a + (d.monto || 0), 0); if (Math.abs(baseCom - sd) > 0.01) comDet = [...comDet, { tipo: "ajuste", desc: o.whop?.fee != null ? "Impulpay: diferencia de redondeo/cambio" : "Otros cargos", monto: baseCom - sd }]; }
       if (esWhop && cfg.whopAdelanto) comDet = [...comDet, { tipo: "adelanto", desc: "Impulpay: adelanto de saldo (2%)", monto: usd * 0.02 }];
@@ -1695,7 +1695,7 @@ export default async function handler(req, res) {
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
       const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v18_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v19_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
