@@ -99,9 +99,9 @@ export async function fxPorUsd(tipo = "cripto") {
   if (!(_fx && Date.now() - _fxAt < 6 * 3600000)) {
     try { const j = await (await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(6000) })).json(); if (j?.rates) { _fx = { ...j.rates }; _fxAt = Date.now(); } } catch (_) {}
   }
-  // Dólar del día FIJO: se toma una sola vez a partir de las 07:00 ART y vale hasta las 07:00 del día siguiente
+  // Dólar del día FIJO: se toma una sola vez a partir de las 09:00 ART y vale hasta las 09:00 del día siguiente
   // (oficial/blue/bolsa = Banco Nación vía dolarapi; cripto = el más caro de compra/venta). Queda en Firestore fx_dia.
-  const dia = new Date(Date.now() - 3 * 3600000 - 7 * 3600000).toISOString().slice(0, 10);
+  const dia = new Date(Date.now() - 3 * 3600000 - 9 * 3600000).toISOString().slice(0, 10);
   const ca = _fxArs[tipo];
   if (!ca || ca.dia !== dia) {
     let ref = null; try { ref = getFirestore().collection("fx_dia").doc(`${dia}_${tipo}`); const g = await ref.get(); if (g.exists && Number(g.data().venta) > 0) _fxArs[tipo] = { ...g.data(), dia }; } catch (_) {}
