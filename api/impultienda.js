@@ -379,7 +379,16 @@ async function whopComisiones(db, uid, cfg, ordenes, desdeMs, hastaMs) {
   if (pays[0]) { try { const d = await fetch(`https://api.whop.com/api/v1/payments/${pays[0].id}`, { headers: { Authorization: `Bearer ${key}` } }).then(r => r.json());
     detalle = Object.fromEntries(Object.entries(d).filter(([k]) => /fee|amount|total|net|charge|tax|surcharge|line_items|payment_method_details|platform|application/i.test(k))); } catch (_) {} }
   const lista = pays.map(p => ({ at: p.paid_at || p.created_at, total: p.total?.amount, mon: p.total?.currency, after: p.amount_after_fees?.amount, afterMon: p.amount_after_fees?.currency, usd: p.usd_total?.amount, charged: p.amount_charged?.amount, chargedMon: p.amount_charged?.currency, presentment: p.presentment_total?.amount, presentmentMon: p.presentment_total?.currency }));
-  return { conectado: true, cruzadas, pagos: pays.length, ajuste, detalle, lista, muestra: typeof crudo !== "undefined" ? crudo : null };
+  // Reembolsos y disputas de Whop: lo devuelto/retenido resta; disputa ganada no resta (vuelve la plata).
+  const estados = {};
+  for (const p of pays) {
+    const cur = String(p.total?.currency || p.currency || "usd").toUpperCase();
+    const ref = num(p.refunded_amount); const sub = String(p.substatus || "") + " " + String(p.status || "");
+    const tot = num(p.total);
+    if (/dispute|resolution|chargeback/i.test(sub)) estados[p.id] = { estado: /won/i.test(sub) ? "ganada" : /lost/i.test(sub) ? "perdida" : "abierta", usd: aUsd(tot || 0, cur, fx) || 0, fee: 0 };
+    else if (ref > 0) estados[p.id] = { estado: "reembolso", usd: aUsd(ref, cur, fx) || 0, fee: 0 };
+  }
+  return { conectado: true, cruzadas, pagos: pays.length, ajuste, detalle, lista, estados, muestra: typeof crudo !== "undefined" ? crudo : null };
 }
 
 // ── Stripe: comisión real por venta ──
@@ -666,7 +675,23 @@ async function mpComisiones(db, uid, ordenes, desdeMs, hastaMs) {
   if (n) await batch.commit().catch(() => {});
   // Diagnóstico sin datos personales: pagos de MP sin usar (monto, moneda, hora) para ver por qué una venta no cruza.
   const libres = pagos.filter(p => !usados.has(p.id)).slice(0, 15).map(p => ({ monto: p.transaction_amount, moneda: p.currency_id, at: p.date_approved || p.date_created, ref: p.external_reference ? String(p.external_reference).slice(0, 40) : null, tipo: p.payment_type_id }));
-  return { conectado: true, cruzadas, pagos: pagos.length, libres, recuperadas };
+  // Mediaciones, contracargos y reembolsos de MP: esos pagos ya no figuran como "approved", se buscan aparte.
+  const estados = {};
+  try {
+    const mpIds = new Set(ordenes.map(o => o.mp?.id).filter(Boolean).map(String));
+    for (const tk of toks) for (const st of ["in_mediation", "charged_back", "refunded"]) for (let off = 0; off < 500; off += 100) {
+      const u = `https://api.mercadopago.com/v1/payments/search?status=${st}&sort=date_created&criteria=desc&range=date_created&begin_date=${encodeURIComponent(new Date(desdeMs - 900000).toISOString())}&end_date=${encodeURIComponent(new Date(hastaMs + 900000).toISOString())}&limit=100&offset=${off}`;
+      const j = await (await fetch(u, { headers: { Authorization: `Bearer ${tk.accessToken}` } })).json();
+      for (const p of j.results || []) { if (!mpIds.has(String(p.id))) continue;
+        const usd = aUsd(Number(p.transaction_amount) || 0, p.currency_id, fx) || 0;
+        const det = String(p.status_detail || "");
+        estados[String(p.id)] = st === "in_mediation" ? { estado: "abierta", usd, fee: 0 }
+          : st === "charged_back" ? { estado: det === "reimbursed" ? "ganada" : "perdida", usd, fee: 0 }
+          : { estado: "reembolso", usd: aUsd(Number(p.transaction_amount_refunded) || Number(p.transaction_amount) || 0, p.currency_id, fx) || usd, fee: 0 }; }
+      if (!j.results || j.results.length < 100) break;
+    }
+  } catch (_) {}
+  return { conectado: true, cruzadas, pagos: pagos.length, libres, recuperadas, estados };
 }
 
 // Tienda a la que va el gasto de una campaña: la que tiene su código de país en el
@@ -1095,8 +1120,8 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       const esMp = o.mp?.fee != null || o.pasarela === "mercadopago";
       const esWhop = o.whop?.fee != null || /whop|impulpay/i.test(String(o.pasarela || ""));
       let extraPct = Number((cfg.extraPct || {})[esWhop ? "whop" : esMp ? "mercadopago" : "stripe"]) || 0;
-      // Impulpay: adelanto de saldo (2%) y conversión a USD (0,5% si la venta no fue en dólares).
-      if (esWhop) { if (cfg.whopAdelanto) extraPct += 2; if (cfg.whopUsd && String(o.buyer_moneda || o.moneda || "USD").toUpperCase() !== "USD") extraPct += 0.5; }
+      // Impulpay: adelanto de saldo (2%). La conversión a USD (0,5%) ya viene dentro de la comisión real de Whop.
+      if (esWhop) { if (cfg.whopAdelanto) extraPct += 2;  }
       const com = (real != null ? real : usd * feePct / 100 + feeFijo) + usd * extraPct / 100;
       // Desglose de la comisión para la venta: lo que da la pasarela + los extras que suma el usuario.
       const baseCom = real != null ? real : usd * feePct / 100 + feeFijo;
@@ -1104,7 +1129,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       if (!comDet) comDet = [{ tipo: "base", desc: real != null ? (o.mp?.fee != null ? "Comisión de Mercado Pago" : "Comisión") : `Comisión estimada (${feePct.toFixed(1)}%)`, monto: baseCom }];
       else { const sd = comDet.reduce((a, d) => a + (d.monto || 0), 0); if (Math.abs(baseCom - sd) > 0.01) comDet = [...comDet, { tipo: "ajuste", desc: o.whop?.fee != null ? "Impulpay: diferencia de redondeo/cambio" : "Otros cargos", monto: baseCom - sd }]; }
       if (esWhop && cfg.whopAdelanto) comDet = [...comDet, { tipo: "adelanto", desc: "Impulpay: adelanto de saldo (2%)", monto: usd * 0.02 }];
-      if (esWhop && cfg.whopUsd && String(o.buyer_moneda || o.moneda || "USD").toUpperCase() !== "USD") comDet = [...comDet, { tipo: "conversion", desc: "Impulpay: conversión a dólares (0,5%)", monto: usd * 0.005 }];
+      
       const extraUsr = Number((cfg.extraPct || {})[esWhop ? "whop" : esMp ? "mercadopago" : "stripe"]) || 0;
       if (extraUsr) comDet = [...comDet, { tipo: "extra", desc: `Extra que cargaste (${extraUsr}%)`, monto: usd * extraUsr / 100 }];
       const libSrc = o.stripe?.fee != null ? o.stripe : o.mp?.fee != null ? o.mp : o.whop?.fee != null ? o.whop : null;
@@ -1115,7 +1140,10 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       // Lo que dice Stripe manda: ve lo hecho fuera de Growith y los US$ de la disputa, que también restan.
       const mov = o.stripe?.bt && movs.m[o.stripe.bt] ? resumenMovs(movs.m[o.stripe.bt]) : null;
       const disp = mov && Object.values(movs.m[o.stripe.bt]).some(x => x.t === "disputa") ? { usd: mov.disputa, fee: mov.feeDisputa, estado: mov.disputa <= 0.005 || movs.d?.[o.stripe.bt]?.st === "won" ? "ganada" : movs.d?.[o.stripe.bt]?.st === "lost" ? "perdida" : "abierta" } : null;
-      const reemb = mov ? mov.total : o.reembolso?.usd != null ? o.reembolso.usd : (o.ev_refunded || o.ev_chargeback ? usd : 0);
+      // MP / Impulpay: estado de la pasarela (retenido o perdido resta; ganada vuelve a 0).
+      const est = !mov ? (o.mp?.id && mp?.estados?.[String(o.mp.id)]) || (o.whop?.id && whop?.estados?.[o.whop.id]) || null : null;
+      const dispG = disp || (est && est.estado !== "reembolso" ? { usd: est.estado === "ganada" ? 0 : est.usd, fee: est.fee || 0, estado: est.estado } : null);
+      const reemb = mov ? mov.total : est ? (est.estado === "ganada" ? (est.fee || 0) : est.usd + (est.fee || 0)) : o.reembolso?.usd != null ? o.reembolso.usd : (o.ev_refunded || o.ev_chargeback ? usd : 0);
       f.reembolsos += reemb;
       cv.comisiones += com;
       const atr = atribuirUtm(o.utm, idxUtm);
@@ -1123,7 +1151,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
         total: usd, totalOriginal: Number(o.buyer_total ?? o.total) || 0, monedaOriginal: o.buyer_moneda || o.moneda || "USD", post_compra: !!o.post_compra,
         comision: com, fuente: o.stripe?.fee != null ? "stripe" : o.whop?.fee != null ? "whop" : o.mp?.fee != null ? "mercadopago" : "estimada", stripe_id: o.stripe?.bt || null,
         pasarela: o.pasarela || null, campana: o.utm?.utm_campaign || null, anuncio: (o.utm?.utm_content && idxUtm?.a?.[o.utm.utm_content]?.[0]) || o.utm?.utm_content || null, importado: !!o.importado,
-        reembolsada: mov ? mov.reembolso + (disp?.estado === "perdida" ? mov.disputa : 0) > 0.005 : !!(o.ev_refunded || o.ev_chargeback || o.reembolso), reembolso: o.reembolso || null, reembolsoUsd: reemb, disputa: disp, email: o.email || null,
+        reembolsada: mov ? mov.reembolso + (disp?.estado === "perdida" ? mov.disputa : 0) > 0.005 : est ? (est.estado === "reembolso" || est.estado === "perdida") : !!(o.ev_refunded || o.ev_chargeback || o.reembolso), reembolso: o.reembolso || null, reembolsoUsd: reemb, disputa: dispG, email: o.email || null,
         order_id: o.order_id });
     }
   }
@@ -1703,7 +1731,7 @@ export default async function handler(req, res) {
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
       const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v20_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v21_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });

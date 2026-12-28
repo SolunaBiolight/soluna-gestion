@@ -19652,7 +19652,7 @@ function ImpultiendaConexion({T,uid,onCambio}){
         </div>
         <div style={{display:"flex",flexDirection:"column",gap:6,marginTop:DS.sp.sm,fontSize:DS.font.sm,color:T.textMd}}>
           <label style={{display:"flex",gap:8,alignItems:"center"}}><input type="checkbox" checked={!!fee.wAdel} onChange={e=>setFee({...fee,wAdel:e.target.checked})}/>Impulpay: uso "saldo a liquidar" (+2% por venta)</label>
-          <label style={{display:"flex",gap:8,alignItems:"center"}}><input type="checkbox" checked={!!fee.wUsd} onChange={e=>setFee({...fee,wUsd:e.target.checked})}/>Impulpay: recibo las ventas en dólares (+0,5% por venta en otra moneda)</label>
+          
         </div>
       </Card>
       <Card T={T}>
