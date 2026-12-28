@@ -19352,7 +19352,7 @@ function ghImpCardsDe(t0, serie, nTiendas, fijos=0, fijosMes=0, aceptanSrv=null)
     {label:"CPA Break Even", num:cpaBE, val:usd(cpaBE), accent:GH_MC.gold, hint:"CPA máx. antes de perder"},
     {label:"True ROAS", num:trueRoas, val:x(trueRoas), accent:GH_MC.green, hint:"Neto de comisiones / Ad Spend", bad:trueRoas!=null&&trueRoas<1},
     {label:"CPA real", num:t.cpa, inv:true, val:usd(t.cpa), accent:GH_MC.violet, hint:"Ad Spend / Ventas", bad:t.cpa!=null&&cpaBE!=null&&t.cpa>cpaBE},
-    {label:"Ventas front", num:t.n, val:String(t.n), accent:GH_MC.blue, hint:"Compras principales (como cuenta Impultienda)", spk:sp(d=>d.n)},
+    {label:"Ventas front", num:t.n, val:String(t.n), accent:GH_MC.blue, hint:"Compras principales", spk:sp(d=>d.n)},
     {label:"AOV", num:aov, val:usd(aov), accent:GH_MC.blue, hint:"Ticket promedio"},
     {label:"Ventas post-compra", num:t.nUpsell||0, val:String(t.nUpsell||0), accent:GH_MC.green, hint:t.n?`Upsells aceptados · ${pct((t.nUpsell||0)/t.n)} de las ventas`:"Upsells aceptados", spk:sp(d=>d.nUpsell||0)},
     {label:"Comisiones", num:t.comisiones, inv:true, val:usd(t.comisiones), accent:GH_MC.red, hint:t.ventas?`${pct(t.comisiones/t.ventas)} de la facturación${t.comisionesEstimadas>0.01?" · estimadas":" · reales"}`:"Pasarelas de pago", spk:sp(d=>d.comisiones)},
