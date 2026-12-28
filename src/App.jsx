@@ -19760,10 +19760,10 @@ function AppImpultiendaDash({T,user,tab="dashboard",setTab}){
   const prevFilas=(()=>{ const l=prevData?.filas||[]; if(!incluyeHoy) return l;
     let h=23, m=59; try{ const p=new Intl.DateTimeFormat("en-GB",{timeZone:tz,hour:"2-digit",minute:"2-digit",hour12:false}).formatToParts(new Date()); h=parseInt(p.find(x=>x.type==="hour").value,10)%24; m=parseInt(p.find(x=>x.type==="minute").value,10); }catch(_){}
     const ult=(()=>{ const d=new Date(desde+"T12:00:00Z"); d.setUTCDate(d.getUTCDate()-1); return d.toISOString().slice(0,10); })();
-    // La hora en curso de ayer se prorratea por los minutos que van de hoy (cuarto de hora a cuarto de hora).
-    const frac=Math.max(1,Math.ceil((m+1)/15))/4;
-    return l.filter(f=>f.hora==null||(f.fecha&&f.fecha!==ult)||Number(f.hora)<=h).map(f=>{ if(f.hora==null||(f.fecha&&f.fecha!==ult)||Number(f.hora)!==h||frac>=1) return f;
-      const o={...f}; for(const k in o){ if(k!=="hora"&&typeof o[k]==="number") o[k]=o[k]*frac; } return o; }); })();
+    // Corte exacto al último cuarto de hora cumplido: ventas por cuarto (q); el gasto de la hora en curso no entra (Meta lo da por hora, sin estimar).
+    const qCorte=Math.floor(m/15);
+    return l.filter(f=>{ if(f.hora==null||(f.fecha&&f.fecha!==ult)) return true; const hh=Number(f.hora);
+      if(hh<h) return true; if(hh>h) return false; return f.q!=null&&Number(f.q)<qCorte; }); })();
   const prevCorte=esHoy?"ayer hasta la misma hora":incluyeHoy?"los días anteriores (el último cortado a esta hora)":"el período anterior";
   const tiendas=[...new Map(filas.map(f=>[f.tienda,{id:f.tienda,nombre:f.tiendaNombre,pais:f.pais}])).values()].sort((a,b)=>a.id==="SIN_ASIGNAR"?1:b.id==="SIN_ASIGNAR"?-1:String(a.nombre).localeCompare(String(b.nombre)));
   // Todas las tiendas registradas (Conexión → Tus tiendas) más las que aparecen en el período: cada una tiene su dashboard, tenga ventas o no.

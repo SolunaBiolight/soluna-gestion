@@ -67,9 +67,9 @@ const ART_MS = 3 * 3600000;
 // Fecha y hora de un instante en una zona IANA cualquiera (la del usuario).
 export function zonaDe(iso, tz) {
   const t = Date.parse(iso); if (!isFinite(t)) return null;
-  const p = new Intl.DateTimeFormat("en-CA", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit" }).formatToParts(new Date(t));
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(t));
   const g = k => p.find(x => x.type === k).value;
-  return { fecha: `${g("year")}-${g("month")}-${g("day")}`, hora: parseInt(g("hour"), 10) };
+  return { fecha: `${g("year")}-${g("month")}-${g("day")}`, hora: parseInt(g("hour"), 10), min: parseInt(g("minute"), 10) };
 }
 export const tzValida = (tz) => { try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; } };
 export function artDe(iso) { const t = Date.parse(iso); if (!isFinite(t)) return null; const d = new Date(t - ART_MS).toISOString(); return { fecha: d.slice(0, 10), hora: parseInt(d.slice(11, 13), 10) }; }
@@ -1047,7 +1047,8 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
   const aceptaron = new Set();
   const tiendasMap = armarTiendas(cfg, ordenes);
   const filas = {}; // "fecha|hora|tienda"
-  const fila = (fecha, hora, tienda) => { const k = `${fecha}|${hora}|${tienda}`; const t = tiendasMap[tienda]; return filas[k] || (filas[k] = { fecha, hora, tienda, tiendaNombre: t?.nombre || (tienda === "SIN_ASIGNAR" ? "Sin asignar" : tienda), pais: t?.pais || null, ventas: 0, n: 0, front: 0, nFront: 0, upsell: 0, nUpsell: 0, reembolsos: 0, comisiones: 0, comisionesEstimadas: 0, gasto: 0 }); };
+  // q = cuarto de hora (0-3) de las ventas, para cortar comparaciones exactas cada 15 min; el gasto de Meta no tiene q (viene por hora).
+  const fila = (fecha, hora, tienda, q = null) => { const k = `${fecha}|${hora}|${tienda}${q != null ? "|" + q : ""}`; const t = tiendasMap[tienda]; return filas[k] || (filas[k] = { fecha, hora, q, tienda, tiendaNombre: t?.nombre || (tienda === "SIN_ASIGNAR" ? "Sin asignar" : tienda), pais: t?.pais || null, ventas: 0, n: 0, front: 0, nFront: 0, upsell: 0, nUpsell: 0, reembolsos: 0, comisiones: 0, comisionesEstimadas: 0, gasto: 0 }); };
   const ventasCamp = {};
   const enRango = (iso) => { const t = Date.parse(iso || ""); return isFinite(t) && t >= desdeMs && t < hastaMs; };
   const meta = await pMeta;
@@ -1068,7 +1069,7 @@ export async function porHora(db, uid, desde, hasta, tz = "America/Argentina/Bue
       if (rV > 0 && orig != null && isFinite(orig)) usd = orig / rV;
     }
     if (enRango(o.ev_approved)) {
-      const a = zonaDe(o.ev_approved, tz); const f = fila(a.fecha, a.hora, tid);
+      const a = zonaDe(o.ev_approved, tz); const f = fila(a.fecha, a.hora, tid, Math.floor((a.min || 0) / 15));
       // Una venta = la compra principal; el post-compra suma facturación pero NO es otra venta (igual que Impultienda).
       f.ventas += usd; if (!o.post_compra) f.n += 1;
       if (o.post_compra) { f.upsell += usd; f.nUpsell += 1; } else { f.front += usd; f.nFront += 1; }
@@ -1694,7 +1695,7 @@ export default async function handler(req, res) {
       const ttl = hasta >= hoy ? 30000 : 10 * 60000;
       const dolarTipo = ["oficial", "cripto", "blue", "bolsa"].includes(String(req.query.dolar)) ? String(req.query.dolar) : "oficial";
       const vistaMon = MONEDAS_VISTA.includes(String(req.query.mon || "").toUpperCase()) ? String(req.query.mon).toUpperCase() : "USD";
-      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v17_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
+      const cacheRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc(`cache_v18_${desde}_${hasta}_${tz.replace(/\//g, "-")}_${dolarTipo}_${vistaMon}`);
       if (req.query.fresh !== "1") {
         const c = await cacheRef.get();
         if (c.exists && Date.now() - (c.data().ts || 0) < ttl) return res.json({ ...JSON.parse(c.data().body), cache: true });
