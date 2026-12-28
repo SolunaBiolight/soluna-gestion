@@ -15,7 +15,7 @@ import { getValidDriveToken } from "./google-drive-callback.js";
 import { esDemo } from "./_demo.js";
 import { esTiendaDemo, metaDemo } from "./_demo_ads.js";
 import { utcDeLocal, zonaDe, tzValida } from "./impultienda.js";
-import { correrReglas, cronReglas, resumenDiario, hoyEn, esDigital, leerReglas, textoRegla, actualizarIndice, LOGICA_MOTOR, validarRegla, REGLAS_BASE, PLANTILLAS } from "./_reglas.js";
+import { metaSoloLectura, correrReglas, cronReglas, resumenDiario, hoyEn, esDigital, leerReglas, textoRegla, actualizarIndice, LOGICA_MOTOR, validarRegla, REGLAS_BASE, PLANTILLAS } from "./_reglas.js";
 
 function initAdmin() {
   if (getApps().length > 0) return getFirestore();
@@ -572,6 +572,7 @@ function evalCondition(actual, op, target) {
 async function evaluateRulesForAccount(db, uid, accId, opts = {}) {
   const cfg = await loadMetaAccount(db, uid, accId);
   if (!cfg?.access_token || !cfg.ad_account_id) return { error: "Cuenta no configurada" };
+  if (await metaSoloLectura(db, uid)) return { evaluated: 0, actions: 0, saltada: "tienda en solo lectura para Meta" };
 
   const rulesSnap = await db.collection("users").doc(uid).collection("meta_rules")
     .where("acc_id", "==", accId).where("active", "==", true).get();

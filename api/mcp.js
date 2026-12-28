@@ -41,7 +41,7 @@ import { getValidMLToken } from "./integrations.js";
 import { snapshotMargenes, snapshotEnvios, snapshotStock, snapshotCuentas, estadoConfiguracion } from "./_snapshot.js";
 import { gadsCuentas, gadsReporteCampanas } from "./google-ads.js";
 import { ttReporteCampanas } from "./tiktok-ads.js";
-import { esDigital, LOGICA_MOTOR, ESQUEMA, PLANTILLAS, validarRegla, textoRegla, leerReglas, actualizarIndice, correrReglas } from "./_reglas.js";
+import { metaSoloLectura, esDigital, LOGICA_MOTOR, ESQUEMA, PLANTILLAS, validarRegla, textoRegla, leerReglas, actualizarIndice, correrReglas } from "./_reglas.js";
 import { porHora as impPorHora, metricasDigitales, utmAtribucion, leerIndiceUtm, construirIndiceUtm, fxPorUsd, zonaDe, utcDeLocal } from "./impultienda.js";
 
 const ORIGINS = ["https://www.growithapp.com", "https://soluna-gestion.vercel.app"];
@@ -890,13 +890,26 @@ async function metaAdministrador(db, uid, args) {
   }
   const bloques = Object.values(grupos).map(g => ({ ...g, gasto_usd: r2(g.gasto_usd), revenue_usd: r2(g.revenue_usd), roas: g.gasto_usd ? r2(g.revenue_usd / g.gasto_usd) : null, cpa_usd: g.ventas && g.gasto_usd ? r2(g.gasto_usd / g.ventas) : null, filas: g.filas.slice(0, 60) }));
   const tot = bloques.reduce((t, b) => ({ g: t.g + b.gasto_usd, n: t.n + b.ventas, r: t.r + b.revenue_usd }), { g: 0, n: 0, r: 0 });
+  // Anuncios rechazados / con problemas en Meta: van ARRIBA de todo para que Claude los vea siempre.
+  const rech = [];
+  await Promise.all(cuentas.slice(0, 40).map(async c => {
+    try {
+      const l = await metaTodo(`${c.id}/ads`, { fields: "id,name,effective_status,ad_review_feedback,campaign{name},adset{name},updated_time", limit: "200", filtering: JSON.stringify([{ field: "effective_status", operator: "IN", value: ["DISAPPROVED", "WITH_ISSUES"] }]) }, c.tok, 3);
+      for (const x of l) rech.push({ id: x.id, anuncio: x.name, estado: x.effective_status === "DISAPPROVED" ? "RECHAZADO" : "CON PROBLEMAS", cuenta: c.nombre, campana: x.campaign?.name || "", conjunto: x.adset?.name || "", actualizado: x.updated_time || null,
+        motivos: Object.entries(x.ad_review_feedback?.global || {}).map(([k2, v]) => `${k2.replace(/_/g, " ")}: ${String(v).slice(0, 300)}`) });
+    } catch (_) {}
+  }));
+  rech.sort((x, y) => String(y.actualizado).localeCompare(String(x.actualizado)));
+  const soloLect = await metaSoloLectura(db, uid);
   return {
+    ...(rech.length ? { ATENCION_ANUNCIOS_RECHAZADOS: { aviso: `⚠️ ${rech.length} anuncio(s) RECHAZADO(S) o con problemas en Meta. Tenelos en cuenta al optimizar: avisale al usuario, no subas presupuesto a sus conjuntos contando con ellos y proponé reemplazo o corrección según el motivo.`, anuncios: rech.slice(0, 50) } } : {}),
+    ...(soloLect ? { SOLO_LECTURA: "Esta tienda está en solo lectura para Meta: NO uses meta_accion acá (lo rechaza). Solo analizá y recomendá." } : {}),
     ...(ventana === "rango" ? { desde, hasta } : ventana === "hoy_local" ? { ventana: "hoy desde las 00:00 de la hora local del país de cada campaña" } : { ventana: `últimas ${horas} h`, desde_utc: new Date(ahora - horas * 3600000).toISOString(), hasta_utc: new Date(ahora).toISOString() }),
     nivel, ...(campId ? { campana_id: campId } : {}),
     datos: { leidos_utc: new Date(ahora).toISOString(), ventas: "en vivo (webhooks de Impultienda, llegan en segundos)", gasto: "en vivo desde la API de Meta en cada llamada (Meta lo actualiza con 15 a 60 min de atraso)", ultima_venta_recibida: atr?.ultimaVenta || null, ...(frescura.length ? { meta_por_cuenta: frescura } : {}) },
     fuente_ventas: atr ? "ventas reales de Impultienda cruzadas por UTM (las que no cruzan no se cuentan)" : "píxel de Meta (el cliente no tiene Impultienda)",
-    puede_editar: cuentas.some(c => c.editable),
-    cuentas: cuentas.map(c => ({ id: c.id, nombre: c.nombre, moneda: c.moneda, puede_editar: c.editable })),
+    puede_editar: !soloLect && cuentas.some(c => c.editable),
+    cuentas: cuentas.map(c => ({ id: c.id, nombre: c.nombre, moneda: c.moneda, puede_editar: !soloLect && c.editable })),
     totales: { gasto_usd: r2(tot.g), ventas: tot.n, revenue_usd: r2(tot.r), roas: tot.g ? r2(tot.r / tot.g) : null, cpa_usd: tot.n && tot.g ? r2(tot.g / tot.n) : null },
     por_tienda: bloques,
     ...(errores.length ? { errores } : {}),
@@ -910,6 +923,7 @@ async function metaAccion(db, uid, args, grantId) {
   if (!["pausar", "activar", "presupuesto", "puja"].includes(accion)) throw new Error("accion inválida.");
   const motivo = String(args.motivo || "").trim().slice(0, 500);
   if (!motivo) throw new Error("falta el motivo.");
+  if (await metaSoloLectura(db, uid)) throw new Error("Esta tienda está en SOLO LECTURA para Meta: por pedido del dueño, ni Claude ni Growith pausan, activan ni cambian presupuestos acá. No reintentes; si hace falta un cambio, recomendalo y lo hace el usuario a mano.");
   // El primer token con ads_management que ve ese id.
   let tok = null, nodo = null, sinPermiso = 0;
   for (const t of await metaTokens(db, uid)) {

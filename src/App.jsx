@@ -19185,7 +19185,7 @@ function GhSpk({vals,color,h=30}){
 }
 // Orden y visibilidad de las cards (por navegador), igual que "Personalizar métricas" del Dashboard físico.
 function ghImpCardsPref(){ try{ const j=JSON.parse(localStorage.getItem("growith_imp_cards")||"{}"); return {orden:Array.isArray(j.orden)?j.orden:[],ocultas:j.ocultas||{}}; }catch(_){ return {orden:[],ocultas:{}}; } }
-function GhImpCards({T,cards,editar,setEditar}){
+function GhImpCards({T,cards,editar,setEditar,prev=null,prevTxt="el período anterior"}){
   const [w,setW]=useState(typeof window!=="undefined"?window.innerWidth:1200);
   useEffect(()=>{ const f=()=>setW(window.innerWidth); window.addEventListener("resize",f); return ()=>window.removeEventListener("resize",f); },[]);
   const [pref,setPrefS]=useState(ghImpCardsPref);
@@ -19229,6 +19229,10 @@ function GhImpCards({T,cards,editar,setEditar}){
             title="Arrastrá para reordenar" style={{position:"absolute",top:9,right:10,cursor:"grab",color:T.textSm,opacity:0.4,fontSize:11,lineHeight:1,userSelect:"none"}}>⠿</span>
           <div style={{display:"flex",alignItems:"center",gap:6,fontSize:cel?9:10,fontWeight:700,color:T.textSm,marginBottom:cel?5:7,paddingRight:16}}>
             {k.accent && <span style={{width:6,height:6,borderRadius:"50%",background:k.accent,display:"inline-block",flexShrink:0}}/>}{k.label}
+            {(()=>{ const p=prev?.find(x=>x.label===k.label); const c=k.num, b=p?.num; if(c==null||b==null||!isFinite(c)||!isFinite(b)||Math.abs(c-b)<1e-9) return null;
+              const sube=c>b, good=k.inv?!sube:sube, col=good?GH_MC.green:GH_MC.red;
+              const d=b>0?Math.abs((c-b)/b*100):null;
+              return <span title={`${good?"Mejor":"Peor"} que ${prevTxt}`} style={{marginLeft:"auto",fontSize:cel?8.5:9.5,fontWeight:700,color:col,background:col+"1c",borderRadius:20,padding:"1px 6px",whiteSpace:"nowrap",flexShrink:0}}>{sube?"↑":"↓"}{d!=null?` ${d>=100?Math.round(d):d.toFixed(1)}%`:""}</span>; })()}
           </div>
           <div style={{fontSize:cel?(k.hero?19:16):k.hero?30:23,fontWeight:800,color:k.valColor||(k.bad?GH_MC.red:T.text),letterSpacing:cel?-0.4:k.hero?-1.1:-0.7,lineHeight:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",fontVariantNumeric:"tabular-nums",marginBottom:5}}>{k.val}</div>
           <div style={{fontSize:cel?9:10,color:T.textSm,marginBottom:k.spk?8:0,lineHeight:1.3,display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical",overflow:"hidden"}}>{k.hint}</div>
@@ -19339,26 +19343,26 @@ function ghImpCardsDe(t0, serie, nTiendas, fijos=0, fijosMes=0, aceptanSrv=null)
   const be=neto>0?t.ventas/neto:null, trueRoas=t.gasto?neto/t.gasto:null, cpaBE=t.n?neto/t.n:null, aov=t.n?t.ventas/t.n:null;
   const sp=(f)=>serie.map(f);
   return [
-    {label:"Revenue total", val:usd(t.ventas), hero:true, accent:GH_MC.blue, hint:"Front + post-compra", spk:sp(d=>d.ventas)},
-    {label:"Profit", val:usd(t.ganancia), hero:true, tint:t.ganancia>=0?GH_MC.green:GH_MC.red, accent:t.ganancia>=0?GH_MC.green:GH_MC.red, valColor:t.ganancia>=0?GH_MC.green:GH_MC.red, hint:fijos?"Ganancia neta, con gastos fijos":"Ganancia neta", spk:sp(d=>d.ganancia)},
-    {label:"Ad Spend", val:usd(t.gasto), hero:true, accent:GH_MC.violet, hint:"Meta", spk:sp(d=>d.gasto)},
-    {label:"Break Even", val:x(be), hero:true, accent:GH_MC.gold, hint:"ROAS de equilibrio"},
-    {label:"ROAS", val:x(t.roas), accent:GH_MC.blue, hint:"Revenue / Ad Spend", spk:sp(d=>d.gasto?d.ventas/d.gasto:0), bad:be!=null&&t.roas!=null&&t.roas<be},
-    {label:"Margen", val:pct(t.margen), accent:t.ganancia>=0?GH_MC.green:GH_MC.red, hint:"Profit / Revenue", bad:(t.margen||0)<0},
-    {label:"CPA Break Even", val:usd(cpaBE), accent:GH_MC.gold, hint:"CPA máx. antes de perder"},
-    {label:"True ROAS", val:x(trueRoas), accent:GH_MC.green, hint:"Neto de comisiones / Ad Spend", bad:trueRoas!=null&&trueRoas<1},
-    {label:"CPA real", val:usd(t.cpa), accent:GH_MC.violet, hint:"Ad Spend / Ventas", bad:t.cpa!=null&&cpaBE!=null&&t.cpa>cpaBE},
-    {label:"Ventas front", val:String(t.n), accent:GH_MC.blue, hint:"Compras principales (como cuenta Impultienda)", spk:sp(d=>d.n)},
-    {label:"AOV", val:usd(aov), accent:GH_MC.blue, hint:"Ticket promedio"},
-    {label:"Ventas post-compra", val:String(t.nUpsell||0), accent:GH_MC.green, hint:t.n?`Upsells aceptados · ${pct((t.nUpsell||0)/t.n)} de las ventas`:"Upsells aceptados", spk:sp(d=>d.nUpsell||0)},
-    {label:"Comisiones", val:usd(t.comisiones), accent:GH_MC.red, hint:t.ventas?`${pct(t.comisiones/t.ventas)} de la facturación${t.comisionesEstimadas>0.01?" · estimadas":" · reales"}`:"Pasarelas de pago", spk:sp(d=>d.comisiones)},
-    {label:"Revenue front", val:usd(t.front), accent:GH_MC.blue, hint:`Compras principales (con order bumps) · ${t.nFront||0} ventas${t.ventas?` · ${pct(t.front/t.ventas)}`:""}`, spk:sp(d=>d.front||0)},
-    {label:"Revenue post-compra", val:usd(t.upsell), accent:GH_MC.green, hint:t.nUpsell?`Ticket promedio post-compra ${usd(t.upsell/t.nUpsell)}`:"Solo ofertas post-compra", spk:sp(d=>d.upsell||0)},
-    {label:"Reembolsos", val:usd(t.reembolsos), accent:GH_MC.red, hint:t.ventas?`${pct(t.reembolsos/t.ventas)} de la facturación · incluye contracargos`:"Incluye contracargos", bad:t.ventas>0&&t.reembolsos/t.ventas>0.05},
-    {label:"% aceptación post-compra", val:pct(t.n?Math.min(1,aceptan/t.n):null), accent:GH_MC.green, hint:`${aceptan} de ${t.n||0} compradores aceptaron al menos una oferta`},
-    {label:"Gastos fijos", val:usd(fijos), accent:GH_MC.red, hint:fijosMes?`${usd(fijosMes)} por mes, repartido por día`:"Cargalos en Dashboard → Conexión"},
-    {label:"Facturación por tienda", val:usd(nTiendas?t.ventas/nTiendas:null), accent:GH_MC.gold, hint:`Promedio entre ${nTiendas} tienda${nTiendas===1?"":"s"} con ventas`},
-    {label:"Ganancia por tienda", val:usd(nTiendas?t.ganancia/nTiendas:null), accent:t.ganancia>=0?GH_MC.green:GH_MC.red, valColor:t.ganancia>=0?GH_MC.green:GH_MC.red, hint:`Profit promedio entre ${nTiendas} tienda${nTiendas===1?"":"s"} con ventas`, bad:t.ganancia<0},
+    {label:"Revenue total", num:t.ventas, val:usd(t.ventas), hero:true, accent:GH_MC.blue, hint:"Front + post-compra", spk:sp(d=>d.ventas)},
+    {label:"Profit", num:t.ganancia, val:usd(t.ganancia), hero:true, tint:t.ganancia>=0?GH_MC.green:GH_MC.red, accent:t.ganancia>=0?GH_MC.green:GH_MC.red, valColor:t.ganancia>=0?GH_MC.green:GH_MC.red, hint:fijos?"Ganancia neta, con gastos fijos":"Ganancia neta", spk:sp(d=>d.ganancia)},
+    {label:"Ad Spend", num:t.gasto, inv:true, val:usd(t.gasto), hero:true, accent:GH_MC.violet, hint:"Meta", spk:sp(d=>d.gasto)},
+    {label:"Break Even", num:be, inv:true, val:x(be), hero:true, accent:GH_MC.gold, hint:"ROAS de equilibrio"},
+    {label:"ROAS", num:t.roas, val:x(t.roas), accent:GH_MC.blue, hint:"Revenue / Ad Spend", spk:sp(d=>d.gasto?d.ventas/d.gasto:0), bad:be!=null&&t.roas!=null&&t.roas<be},
+    {label:"Margen", num:t.margen, val:pct(t.margen), accent:t.ganancia>=0?GH_MC.green:GH_MC.red, hint:"Profit / Revenue", bad:(t.margen||0)<0},
+    {label:"CPA Break Even", num:cpaBE, val:usd(cpaBE), accent:GH_MC.gold, hint:"CPA máx. antes de perder"},
+    {label:"True ROAS", num:trueRoas, val:x(trueRoas), accent:GH_MC.green, hint:"Neto de comisiones / Ad Spend", bad:trueRoas!=null&&trueRoas<1},
+    {label:"CPA real", num:t.cpa, inv:true, val:usd(t.cpa), accent:GH_MC.violet, hint:"Ad Spend / Ventas", bad:t.cpa!=null&&cpaBE!=null&&t.cpa>cpaBE},
+    {label:"Ventas front", num:t.n, val:String(t.n), accent:GH_MC.blue, hint:"Compras principales (como cuenta Impultienda)", spk:sp(d=>d.n)},
+    {label:"AOV", num:aov, val:usd(aov), accent:GH_MC.blue, hint:"Ticket promedio"},
+    {label:"Ventas post-compra", num:t.nUpsell||0, val:String(t.nUpsell||0), accent:GH_MC.green, hint:t.n?`Upsells aceptados · ${pct((t.nUpsell||0)/t.n)} de las ventas`:"Upsells aceptados", spk:sp(d=>d.nUpsell||0)},
+    {label:"Comisiones", num:t.comisiones, inv:true, val:usd(t.comisiones), accent:GH_MC.red, hint:t.ventas?`${pct(t.comisiones/t.ventas)} de la facturación${t.comisionesEstimadas>0.01?" · estimadas":" · reales"}`:"Pasarelas de pago", spk:sp(d=>d.comisiones)},
+    {label:"Revenue front", num:t.front, val:usd(t.front), accent:GH_MC.blue, hint:`Compras principales (con order bumps) · ${t.nFront||0} ventas${t.ventas?` · ${pct(t.front/t.ventas)}`:""}`, spk:sp(d=>d.front||0)},
+    {label:"Revenue post-compra", num:t.upsell, val:usd(t.upsell), accent:GH_MC.green, hint:t.nUpsell?`Ticket promedio post-compra ${usd(t.upsell/t.nUpsell)}`:"Solo ofertas post-compra", spk:sp(d=>d.upsell||0)},
+    {label:"Reembolsos", num:t.reembolsos, inv:true, val:usd(t.reembolsos), accent:GH_MC.red, hint:t.ventas?`${pct(t.reembolsos/t.ventas)} de la facturación · incluye contracargos`:"Incluye contracargos", bad:t.ventas>0&&t.reembolsos/t.ventas>0.05},
+    {label:"% aceptación post-compra", num:t.n?Math.min(1,aceptan/t.n):null, val:pct(t.n?Math.min(1,aceptan/t.n):null), accent:GH_MC.green, hint:`${aceptan} de ${t.n||0} compradores aceptaron al menos una oferta`},
+    {label:"Gastos fijos", num:fijos, inv:true, val:usd(fijos), accent:GH_MC.red, hint:fijosMes?`${usd(fijosMes)} por mes, repartido por día`:"Cargalos en Dashboard → Conexión"},
+    {label:"Facturación por tienda", num:nTiendas?t.ventas/nTiendas:null, val:usd(nTiendas?t.ventas/nTiendas:null), accent:GH_MC.gold, hint:`Promedio entre ${nTiendas} tienda${nTiendas===1?"":"s"} con ventas`},
+    {label:"Ganancia por tienda", num:nTiendas?t.ganancia/nTiendas:null, val:usd(nTiendas?t.ganancia/nTiendas:null), accent:t.ganancia>=0?GH_MC.green:GH_MC.red, valColor:t.ganancia>=0?GH_MC.green:GH_MC.red, hint:`Profit promedio entre ${nTiendas} tienda${nTiendas===1?"":"s"} con ventas`, bad:t.ganancia<0},
   ];
 }
 function ghImpSumar(filas){
@@ -19741,7 +19745,20 @@ function AppImpultiendaDash({T,user,tab="dashboard",setTab}){
     return ()=>unsub(); },[uid]);
   const rMon = mon==="USD" ? 1 : Number(data?.fx?.[mon])||null;
   ghImpMon.cod = rMon ? mon : "USD"; ghImpMon.r = rMon || 1;
+  // Período anterior (mismo largo, justo antes) para las flechitas ↑↓ de las cards. Con "hoy" se corta a la misma hora.
+  const [prevData,setPrevData]=useState(null);
+  useEffect(()=>{ if(!uid||vista==="conexion") return; let vivo=true; setPrevData(null);
+    const dd=(f,n)=>{ const d=new Date(f+"T12:00:00Z"); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); };
+    const largo=Math.round((Date.parse(hasta+"T12:00:00Z")-Date.parse(desde+"T12:00:00Z"))/86400000)+1;
+    const pD=dd(desde,-largo), pH=dd(desde,-1);
+    authFetch(`/api/impultienda?action=por_hora&uid=${uid}&desde=${pD}&hasta=${pH}&tz=${encodeURIComponent(tz)}&dolar=${dolarArs}&mon=${mon}`).then(r=>r.json()).then(j=>{ if(vivo&&!j.error) setPrevData(j); }).catch(()=>{});
+    return ()=>{ vivo=false; }; /* eslint-disable-next-line */ },[uid,desde,hasta,vista,tz,dolarArs,mon]);
   const filas=data?.filas||[];
+  const esHoy=desde===hasta&&hasta===hoy;
+  const prevFilas=(()=>{ const l=prevData?.filas||[]; if(!esHoy) return l;
+    let h=23; try{ h=parseInt(new Intl.DateTimeFormat("en-GB",{timeZone:tz,hour:"2-digit",hour12:false}).format(new Date()),10)%24; }catch(_){}
+    return l.filter(f=>f.hora==null||Number(f.hora)<=h); })();
+  const prevCorte=esHoy?"ayer hasta la misma hora":"el período anterior";
   const tiendas=[...new Map(filas.map(f=>[f.tienda,{id:f.tienda,nombre:f.tiendaNombre,pais:f.pais}])).values()].sort((a,b)=>a.id==="SIN_ASIGNAR"?1:b.id==="SIN_ASIGNAR"?-1:String(a.nombre).localeCompare(String(b.nombre)));
   // Todas las tiendas registradas (Conexión → Tus tiendas) más las que aparecen en el período: cada una tiene su dashboard, tenga ventas o no.
   const tiendasTodas=(()=>{ const m=new Map(); for(const x of (data?.tiendas||[])) m.set(x.id,{id:x.id,nombre:x.nombre||x.id,pais:x.pais||null,dominios:x.dominios||[]}); for(const x of tiendas) if(!m.has(x.id)) m.set(x.id,{...x,dominios:[]}); return [...m.values()]; })();
@@ -19814,7 +19831,7 @@ function AppImpultiendaDash({T,user,tab="dashboard",setTab}){
             <Card T={T}><DSEmpty T={T} icon="store" title="Todavía no hay ventas en este período" subtitle="Si recién conectás Impultienda, revisá la pestaña Conexión: la URL del webhook tiene que estar cargada en Impultienda con su clave de firma." action={<Btn T={T} onClick={()=>ir("conexion")}>Ir a Conexión</Btn>}/></Card>)}
           {vista==="dashboard" && data && hayAlgo && (<>
             <div style={{fontSize:16,fontWeight:800,color:T.text,letterSpacing:-0.3,margin:"6px 0 0",display:"flex",alignItems:"center"}}>Métricas principales · todas las tiendas<button onClick={()=>setEditCards(v=>!v)} title="Elegir y ordenar las métricas" style={{marginLeft:"auto",background:editCards?T.accent+"18":"transparent",border:"none",cursor:"pointer",color:editCards?T.accent:T.textSm,padding:"2px 4px",borderRadius:5,display:"inline-flex"}}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button></div>
-            {(()=>{ const serie=(desde===hasta?Object.entries(agrupar(filas,f=>String(f.hora).padStart(2,"0"))):Object.entries(agrupar(filas,f=>f.fecha))).sort().map(([,l])=>ghImpSumar(l)); const nT=new Set(filas.filter(f=>f.n>0).map(f=>f.tienda)).size; return <GhImpCards T={T} cards={ghImpCardsDe(t,serie,nT,data?.totales?.fijos||0,data?.totales?.fijosMes||0,data?.totales?.aceptaronPost)} editar={editCards} setEditar={setEditCards}/>; })()}
+            {(()=>{ const serie=(desde===hasta?Object.entries(agrupar(filas,f=>String(f.hora).padStart(2,"0"))):Object.entries(agrupar(filas,f=>f.fecha))).sort().map(([,l])=>ghImpSumar(l)); const nT=new Set(filas.filter(f=>f.n>0).map(f=>f.tienda)).size; const prevCards=prevData?ghImpCardsDe(ghImpSumar(prevFilas),[],new Set(prevFilas.filter(f=>f.n>0).map(f=>f.tienda)).size,esHoy?(data?.totales?.fijos||0):(prevData?.totales?.fijos||0),0,null):null; return <GhImpCards T={T} cards={ghImpCardsDe(t,serie,nT,data?.totales?.fijos||0,data?.totales?.fijosMes||0,data?.totales?.aceptaronPost)} prev={prevCards} prevTxt={prevCorte} editar={editCards} setEditar={setEditCards}/>; })()}
             {/* Desgloses en tabla (no tarjetas): por cuenta publicitaria y por tienda (solo las que vendieron). */}
             {(()=>{
               const fila=(k,nombre,sub,x,onClick)=>(<tr key={k} onClick={onClick} style={{borderTop:`1px solid ${T.borderL||T.border}`,cursor:onClick?"pointer":"default"}}>

@@ -336,6 +336,13 @@ export async function actualizarIndice(db, uid) {
 // ── El motor ──
 // prueba: simula y no guarda nada (ni estado, ni registro, ni vuelta): devuelve lo que haría y por qué.
 // reglasOverride: evaluar solo estas reglas (reglas_simular).
+// Tiendas donde Growith (motor de reglas, reglas viejas y Claude por MCP) NO toca Meta: solo lee.
+// Pedido de Thiago (28-dic): la de Rocío la maneja ella; nada automático ahí.
+export const META_SOLO_LECTURA = new Set(["t_mvmq3ywrzw3ykh"]);
+export async function metaSoloLectura(db, uid) {
+  if (META_SOLO_LECTURA.has(uid)) return true;
+  try { return !!(await db.collection("users").doc(uid).get()).data()?.metaSoloLectura; } catch (_) { return false; }
+}
 export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false, prueba = false, reglasOverride = null } = {}) {
   const uRef = db.collection("users").doc(uid);
   const cfgDoc = (await uRef.collection("meta_escala").doc("cfg").get()).data() || {};
@@ -345,6 +352,7 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
   const vuelta = { ts: new Date(ahora).toISOString(), simular, evaluadas: 0, cambios: 0, errores: [], saltada: null };
   const cerrar = async () => { vuelta.evaluadas = (vuelta.campanas || []).length; if (!prueba) await vRef.set(vuelta).catch(() => {}); return vuelta; };
   if (cfgDoc.activo === false && !forzar) { vuelta.saltada = "reglas apagadas"; return vuelta; }
+  if (await metaSoloLectura(db, uid)) { vuelta.saltada = "tienda en solo lectura: Growith no toca Meta acá"; return vuelta; }
   const reglas = (reglasOverride || await leerReglas(db, uid)).filter(r => r.activa !== false);
   if (!reglas.length) { vuelta.saltada = "sin reglas activas"; return cerrar(); }
   // Solo tiendas de productos digitales: sin Impultienda no hay ventas reales y bajaría todo.
