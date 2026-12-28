@@ -891,8 +891,12 @@ async function metaAdministrador(db, uid, args) {
   const bloques = Object.values(grupos).map(g => ({ ...g, gasto_usd: r2(g.gasto_usd), revenue_usd: r2(g.revenue_usd), roas: g.gasto_usd ? r2(g.revenue_usd / g.gasto_usd) : null, cpa_usd: g.ventas && g.gasto_usd ? r2(g.gasto_usd / g.ventas) : null, filas: g.filas.slice(0, 60) }));
   const tot = bloques.reduce((t, b) => ({ g: t.g + b.gasto_usd, n: t.n + b.ventas, r: t.r + b.revenue_usd }), { g: 0, n: 0, r: 0 });
   // Anuncios rechazados / con problemas en Meta: van ARRIBA de todo para que Claude los vea siempre.
-  const rech = [];
-  await Promise.all(cuentas.slice(0, 40).map(async c => {
+  // Cacheado 10 min: no le suma llamadas a Meta en cada consulta (el motor de reglas necesita ese cupo).
+  let rech = [];
+  const rRef = db.collection("users").doc(uid).collection("impultienda_cfg").doc("rechazados");
+  const rC = (await rRef.get().catch(() => null))?.data();
+  if (rC && ahora - (rC.ts || 0) < 10 * 60000) rech = rC.lista || [];
+  else await Promise.all(cuentas.slice(0, 40).map(async c => {
     try {
       const l = await metaTodo(`${c.id}/ads`, { fields: "id,name,effective_status,ad_review_feedback,campaign{name},adset{name},updated_time", limit: "200", filtering: JSON.stringify([{ field: "effective_status", operator: "IN", value: ["DISAPPROVED", "WITH_ISSUES"] }]) }, c.tok, 3);
       for (const x of l) rech.push({ id: x.id, anuncio: x.name, estado: x.effective_status === "DISAPPROVED" ? "RECHAZADO" : "CON PROBLEMAS", cuenta: c.nombre, campana: x.campaign?.name || "", conjunto: x.adset?.name || "", actualizado: x.updated_time || null,
@@ -900,6 +904,7 @@ async function metaAdministrador(db, uid, args) {
     } catch (_) {}
   }));
   rech.sort((x, y) => String(y.actualizado).localeCompare(String(x.actualizado)));
+  if (!(rC && ahora - (rC.ts || 0) < 10 * 60000)) rRef.set({ ts: ahora, lista: rech.slice(0, 50) }).catch(() => {});
   const soloLect = await metaSoloLectura(db, uid);
   return {
     ...(rech.length ? { ATENCION_ANUNCIOS_RECHAZADOS: { aviso: `⚠️ ${rech.length} anuncio(s) RECHAZADO(S) o con problemas en Meta. Tenelos en cuenta al optimizar: avisale al usuario, no subas presupuesto a sus conjuntos contando con ellos y proponé reemplazo o corrección según el motivo.`, anuncios: rech.slice(0, 50) } } : {}),
@@ -1546,7 +1551,7 @@ async function runTool(db, uid, name, args, origin, grantId) {
       const acciones = lg.docs.map(d => d.data()).filter(x => (!cid || x.campana_id === cid) && (!rid || x.regla_id === rid)).sort((a, b) => a.ts.localeCompare(b.ts));
       const porVuelta = {}; for (const a of acciones) (porVuelta[a.vuelta] = porVuelta[a.vuelta] || []).push(a);
       const vueltas = vs.docs.map(d => d.data()).filter(v => !cid || (v.campanas || []).some(c => c.id === cid) || porVuelta[v.ts.slice(0, 16)]).sort((a, b) => a.ts.localeCompare(b.ts))
-        .map(v => ({ hora_utc: v.ts, hora_argentina: new Date(v.ts).toLocaleString("es-AR", { timeZone: AR, hourCycle: "h23", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }), resultado: v.saltada ? `saltada: ${v.saltada}` : v.errores?.length ? "con errores (no actuó)" : "ok", simulacion: !!v.simular, campanas_evaluadas: v.evaluadas ?? 0, campanas: cid ? (v.campanas || []).filter(c => c.id === cid) : (v.campanas || []), cambios: v.cambios ?? 0, errores: v.errores || [], acciones: porVuelta[v.ts.slice(0, 16)] || [] }));
+        .map(v => ({ hora_utc: v.ts, hora_argentina: new Date(v.ts).toLocaleString("es-AR", { timeZone: AR, hourCycle: "h23", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }), resultado: v.saltada ? `saltada: ${v.saltada}` : v.errores?.length ? "con errores (no actuó)" : "ok", simulacion: !!v.simular, campanas_evaluadas: v.evaluadas ?? 0, campanas: cid ? (v.campanas || []).filter(c => c.id === cid) : (v.campanas || []), cambios: v.cambios ?? 0, errores: v.errores || [], ...(v.cuentas_salteadas ? { cuentas_salteadas_por_limite_de_meta: v.cuentas_salteadas } : {}), acciones: porVuelta[v.ts.slice(0, 16)] || [] }));
       return { fecha_hora_actual: fecha, desde: desdeD, hasta: hastaD, zona: "hora Argentina", vueltas: vueltas.slice(0, 400), total_acciones: acciones.length };
     }
     if (name === "reglas_estado") {

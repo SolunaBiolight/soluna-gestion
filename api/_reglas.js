@@ -213,7 +213,7 @@ export function textoRegla(r) {
 }
 export const LOGICA_MOTOR = [
   "Corre en Growith cada 15 min exactos (:00 :15 :30 :45). Es código determinístico, sin IA: mismos datos → mismo resultado.",
-  "Primero lee TODO: cuentas publicitarias, campañas y conjuntos ACTIVOS, gasto por hora (2 días) y por día (8 días) de Meta, anuncios (fanpage, link, creativo) si alguna regla los usa, y las ventas reales de Impultienda (8 días) cruzadas por UTM. Si cualquier lectura o token falla, la vuelta no actúa.",
+  "Primero lee TODO: cuentas publicitarias, campañas y conjuntos ACTIVOS, gasto por hora (2 días) y por día (8 días) de Meta, anuncios (fanpage, link, creativo) si alguna regla los usa, y las ventas reales de Impultienda (8 días) cruzadas por UTM. Si Meta corta una cuenta por límite de llamadas, se reintenta con espera y, si sigue, SOLO esa cuenta queda afuera de la vuelta (las demás se optimizan igual). Cualquier otro error de lectura o token, o fallar las ventas, frena la vuelta entera.",
   "Objetos: cada campaña (CBO si tiene presupuesto propio) y cada conjunto (ABO si tiene presupuesto propio; 'con puja' si tiene bid cap o cost cap). Las métricas de una campaña suman sus conjuntos.",
   "Zona horaria 'pais_tienda': la del país de la tienda donde vende la campaña (la tienda a la que lleva su link, por las ventas reales); antes de la primera venta, el código de país del nombre; si no, la zona de la cuenta. 'hoy_local' empieza a las 00:00 de esa zona.",
   "Cambios manuales: si el presupuesto (o el tope de puja) difiere del último que puso Growith, el nuevo valor pasa a ser el punto de partida y el piso. Lo pausado a mano no se reactiva (solo se leen objetos activos).",
@@ -228,28 +228,49 @@ export const LOGICA_MOTOR = [
   "Nunca se reactiva nada: el motor solo pausa, y lo pausado a mano tampoco se toca (solo se leen objetos activos).",
 ];
 
+// Límite de llamadas de Meta (códigos 4/17/32/613/80000-80014) o timeout: reintenta con espera
+// en vez de perder la vuelta entera (cada vuelta perdida son 15 min sin podar anuncios).
+const esLimite = (e) => { const c = Number(e?.code); return [1, 2, 4, 17, 32, 341, 613].includes(c) || (c >= 80000 && c <= 80014) || /demasiadas llamadas|too many calls|request limit|rate limit|aborted|timeout|temporarily|unexpected error|please retry/i.test(String(e?.message || e)); };
+const dormir = (ms) => new Promise(r => setTimeout(r, ms));
+async function metaFetchJ(url) {
+  let ultimo;
+  for (let i = 0; i < 4; i++) {
+    try {
+      const j = await (await fetch(url, { signal: AbortSignal.timeout(25000) })).json().catch(() => ({}));
+      if (!j.error) return j;
+      ultimo = j.error;
+      if (!esLimite(j.error)) break;
+    } catch (e) { ultimo = e; if (!esLimite(e)) break; }
+    if (i < 3) await dormir([2500, 6000, 12000][i] + Math.random() * 1500);
+  }
+  const err = new Error(ultimo?.error_user_msg || ultimo?.message || "error de Meta"); err.limite = esLimite(ultimo); throw err;
+}
 async function metaGet(path, params, tok) {
   const u = new URL(`https://graph.facebook.com/${META_V}/${path}`);
   for (const [k, v] of Object.entries(params || {})) u.searchParams.set(k, v);
   u.searchParams.set("access_token", tok);
-  const j = await (await fetch(u.toString(), { signal: AbortSignal.timeout(25000) })).json().catch(() => ({}));
-  if (j.error) throw new Error(j.error.error_user_msg || j.error.message);
-  return j;
+  return metaFetchJ(u.toString());
 }
 async function metaTodo(path, params, tok, max = 20) {
   let j = await metaGet(path, params, tok); const out = [...(j.data || [])];
   for (let i = 0; j.paging?.next && i < max; i++) {
-    j = await (await fetch(j.paging.next, { signal: AbortSignal.timeout(25000) })).json();
-    if (j.error) throw new Error(j.error.message);
+    j = await metaFetchJ(j.paging.next);
     out.push(...(j.data || []));
   }
   return out;
 }
 async function metaPost(id, body, tok) {
-  const r = await fetch(`https://graph.facebook.com/${META_V}/${id}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...body, access_token: tok }).toString(), signal: AbortSignal.timeout(25000) });
-  const j = await r.json().catch(() => ({}));
-  if (j.error) throw new Error(j.error.error_user_msg || j.error.message);
-  return j;
+  let ultimo;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await fetch(`https://graph.facebook.com/${META_V}/${id}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...body, access_token: tok }).toString(), signal: AbortSignal.timeout(25000) });
+      const j = await r.json().catch(() => ({}));
+      if (!j.error) return j;
+      ultimo = j.error; if (!esLimite(j.error)) break;
+    } catch (e) { ultimo = e; if (!esLimite(e)) break; }
+    if (i < 2) await dormir([3000, 8000][i]);
+  }
+  throw new Error(ultimo?.error_user_msg || ultimo?.message || "error de Meta");
 }
 async function tieneEdicion(db, uid, a) {
   const p = a.permiso_edicion;
@@ -374,6 +395,9 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
   const datos = [];
   const usaAnuncios = (r) => r.alcance.fanpages.length || r.alcance.dominios.length || r.alcance.links.length;
   const conAnuncios = reglas.some(usaAnuncios);
+  // Cada cuenta se lee por separado: si Meta corta UNA (límite de llamadas), esa cuenta queda afuera
+  // de esta vuelta pero las demás sí se optimizan. Antes una sola cuenta trabada frenaba todo.
+  const salteadas = [];
   await Promise.all(cuentas.map(async c => {
     const tzC = c.tz || "America/Los_Angeles", hoyC = hoyEn(tzC, ahora);
     const activo = JSON.stringify([{ field: "effective_status", operator: "IN", value: ["ACTIVE"] }]);
@@ -400,8 +424,10 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
           filtering: JSON.stringify([{ field: "campaign.id", operator: "IN", value: camps.slice(i, i + 50).map(x => x.id) }]), limit: "200" }, c.tokLee, 15));
       }
       datos.push({ c, tzC, hoyC, camps, sets, horas, dias, vida, ads, adsAct, adH, adD, adV });
-    } catch (e) { vuelta.errores.push(`${c.nombre}: ${e.message}`); }
+    } catch (e) { if (e.limite) salteadas.push(`${c.nombre}: ${e.message}`); else vuelta.errores.push(`${c.nombre}: ${e.message}`); }
   }));
+  if (salteadas.length) vuelta.cuentas_salteadas = salteadas;
+  if (salteadas.length && !datos.length) vuelta.errores.push(...salteadas);
   if (vuelta.errores.length || !V) { vuelta.saltada = "errores de lectura: esta vuelta no tocó nada"; return cerrar(); }
 
   // 2) Gasto (USD) por conjunto: horas [inicio, usd] de hoy/ayer + días; lo que Meta aún no
