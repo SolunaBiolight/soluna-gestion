@@ -232,16 +232,38 @@ export const LOGICA_MOTOR = [
 // en vez de perder la vuelta entera (cada vuelta perdida son 15 min sin podar anuncios).
 const esLimite = (e) => { const c = Number(e?.code); return [1, 2, 4, 17, 32, 341, 613].includes(c) || (c >= 80000 && c <= 80014) || /demasiadas llamadas|too many calls|request limit|rate limit|aborted|timeout|temporarily|unexpected error|please retry/i.test(String(e?.message || e)); };
 const dormir = (ms) => new Promise(r => setTimeout(r, ms));
+// Uso de Meta por cuenta (header x-business-use-case-usage): si una cuenta pasa el 85 % o Meta
+// ya la frenó (80000-80014 / "too many calls"), NO se reintenta: la cuenta queda en pausa de lectura
+// hasta que Meta diga (estimated_time_to_regain_access) y las demás siguen. Reintentar solo empeora el bloqueo.
+const FRENO = new Map(); // act_id -> ts hasta el que no se le pide nada
+const actDe = (url) => (String(url).match(/\/(act_\d+)\//) || [])[1] || null;
+const esBloqueoCuenta = (e) => { const c = Number(e?.code), s = Number(e?.error_subcode); return (c >= 80000 && c <= 80014) || c === 17 || c === 613 || s === 2446079 || /demasiadas llamadas|too many calls/i.test(String(e?.message || e)); };
+function leerUso(r, act) {
+  try {
+    const h = JSON.parse(r.headers.get("x-business-use-case-usage") || "{}");
+    let max = 0, mins = 0;
+    for (const l of Object.values(h)) for (const x of l || []) { max = Math.max(max, x.call_count || 0, x.total_cputime || 0, x.total_time || 0); mins = Math.max(mins, x.estimated_time_to_regain_access || 0); }
+    if (act && (mins > 0 || max >= 85)) FRENO.set(act, Date.now() + Math.max(mins, max >= 95 ? 15 : 5) * 60000);
+  } catch (_) {}
+}
+export function frenoMeta() { const o = {}; for (const [k, v] of FRENO) if (v > Date.now()) o[k] = new Date(v).toISOString(); return o; }
+export function cargarFreno(o) { for (const [k, v] of Object.entries(o || {})) { const t = Date.parse(v); if (t > Date.now()) FRENO.set(k, Math.max(FRENO.get(k) || 0, t)); } }
 async function metaFetchJ(url) {
+  const act = actDe(url);
+  const frenada = () => { const err = new Error(`Meta frenó la lectura de ${act} por exceso de llamadas: se retoma ${new Date(FRENO.get(act)).toISOString().slice(11, 16)} UTC`); err.limite = true; return err; };
+  if (act && (FRENO.get(act) || 0) > Date.now()) throw frenada();
   let ultimo;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     try {
-      const j = await (await fetch(url, { signal: AbortSignal.timeout(25000) })).json().catch(() => ({}));
+      const r = await fetch(url, { signal: AbortSignal.timeout(25000) });
+      leerUso(r, act);
+      const j = await r.json().catch(() => ({}));
       if (!j.error) return j;
       ultimo = j.error;
+      if (esBloqueoCuenta(j.error)) { if (act) { leerUso(r, act); if (!((FRENO.get(act) || 0) > Date.now())) FRENO.set(act, Date.now() + 10 * 60000); } break; }
       if (!esLimite(j.error)) break;
     } catch (e) { ultimo = e; if (!esLimite(e)) break; }
-    if (i < 3) await dormir([2500, 6000, 12000][i] + Math.random() * 1500);
+    if (i < 2) await dormir([2000, 5000][i] * (1 + Math.random() * 0.5));
   }
   const err = new Error(ultimo?.error_user_msg || ultimo?.message || "error de Meta"); err.limite = esLimite(ultimo); throw err;
 }
@@ -371,7 +393,8 @@ export async function correrReglas(db, uid, { ahora = Date.now(), forzar = false
   const vRef = uRef.collection("meta_escala_vueltas").doc(vueltaId);
   const simular = prueba || !!cfgDoc.simular;
   const vuelta = { ts: new Date(ahora).toISOString(), simular, evaluadas: 0, cambios: 0, errores: [], saltada: null };
-  const cerrar = async () => { vuelta.evaluadas = (vuelta.campanas || []).length; if (!prueba) await vRef.set(vuelta).catch(() => {}); return vuelta; };
+  cargarFreno(cfgDoc.freno_meta);
+  const cerrar = async () => { vuelta.evaluadas = (vuelta.campanas || []).length; const fr = frenoMeta(); if (Object.keys(fr).length) vuelta.freno_meta = fr; if (!prueba) { await vRef.set(vuelta).catch(() => {}); await uRef.collection("meta_escala").doc("cfg").set({ freno_meta: fr }, { merge: true }).catch(() => {}); } return vuelta; };
   if (cfgDoc.activo === false && !forzar) { vuelta.saltada = "reglas apagadas"; return vuelta; }
   if (await metaSoloLectura(db, uid)) { vuelta.saltada = "tienda en solo lectura: Growith no toca Meta acá"; return vuelta; }
   const reglas = (reglasOverride || await leerReglas(db, uid)).filter(r => r.activa !== false);
